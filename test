@@ -1,244 +1,113 @@
-widgets/grant/grants-overview/
-├── configuration/
-│   └── table.config.ts
-├── ui/
-│   ├── search-grants/
-│   │   ├── model/
-│   │   │   └── search-grants.model.ts
-│   │   ├── search-grants.component.ts
-│   │   └── search-grants.component.html
-│   ├── styles/
-│   └── grants-overview.widget.html
-├── grants-overview.widget.ts
-└── index.ts
+**Analiza dokumentacji dotyczącej migracji API**
 
+**Opis:**
 
+Analiza dokumentacji nowego API backendowego w celu określenia zakresu zmian wymaganych po stronie aplikacji frontendowej AML DB.
 
+**Zakres prac:**
+- Zapoznanie się z dokumentacją nowego API.
+- Weryfikacja obecnie wykorzystywanych endpointów.
+- Identyfikacja różnic w kontraktach API.
+- Identyfikacja zmian w modelach danych, parametrach zapytań oraz strukturach odpowiedzi.
+- Identyfikacja potencjalnych problemów i zależności.
 
+**Kryteria akceptacji:**
+- Określono wstępny zakres zmian w warstwie API.
+- Zidentyfikowano nieaktualne i zmodyfikowane endpointy.
+- Udokumentowano otwarte pytania i zależności od backendu.
 
-ui/search-grants/model/search-grants.model.ts
-type SearchGrantsParams = {
-  onSearchChange: (query: string) => void;
-};
 
-export type { SearchGrantsParams };
 
 
+**Analiza migracji tabel AG Grid do nowego API**
 
+**Opis:**
 
+Analiza dokumentacji oraz obecnej implementacji tabel AG Grid w kontekście integracji z nowym API backendowym.
 
+**Zakres prac:**
+- Analiza nowych kontraktów API dotyczących danych tabelarycznych.
+- Identyfikacja tabel wymagających migracji.
+- Analiza mechanizmów pobierania danych, filtrowania, sortowania i paginacji.
+- Analiza konfiguracji kolumn oraz modeli danych.
+- Analiza wpływu migracji na współdzielone komponenty i mechanizmy AG Grid.
+- Identyfikacja możliwości ujednolicenia implementacji tabel.
 
+**Kryteria akceptacji:**
+- Określono zakres zmian wymaganych w tabelach AG Grid.
+- Zidentyfikowano elementy współdzielone wymagające dostosowania.
+- Udokumentowano ograniczenia techniczne i otwarte pytania.
 
 
 
 
 
-ui/search-grants/search-grants.component.ts
 
-import {
-  Component,
-  DestroyRef,
-  inject,
-} from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import {
-  Subject,
-  debounceTime,
-  distinctUntilChanged,
-} from 'rxjs';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-// AG-GRID
-import type { IToolbarItemAngularComp } from 'ag-grid-angular';
-import type { IToolbarItemParams } from 'ag-grid-community';
+**Wyłączenie nieaktualnych integracji API**
 
-// ENTITIES
-import type { Grant } from '@entities/grant';
+**Opis:**
 
-// MODEL
-import type { SearchGrantsParams } from './model/search-grants.model';
+Usunięcie lub wyłączenie integracji frontendowych z endpointami API, które nie są już wspierane przez backend.
 
-@Component({
-  selector: 'app-search-grants',
-  imports: [FormsModule],
-  templateUrl: './search-grants.component.html',
-})
-export class SearchGrantsComponent
-  implements IToolbarItemAngularComp
-{
-  private readonly destroyRef = inject(DestroyRef);
+**Zakres prac:**
+- Weryfikacja wykorzystania nieaktualnych endpointów w aplikacji.
+- Usunięcie lub wyłączenie nieobsługiwanych integracji API.
+- Usunięcie zbędnych modeli, schematów walidacji oraz konfiguracji, jeśli nie są wykorzystywane przez inne funkcjonalności.
+- Weryfikacja wpływu zmian na pozostałe funkcjonalności aplikacji.
 
-  private params!: IToolbarItemParams<
-    Grant,
-    unknown,
-    SearchGrantsParams
-  >;
+**Kryteria akceptacji:**
+- Aplikacja nie wysyła zapytań do nieobsługiwanych endpointów.
+- Aktywne integracje API działają poprawnie.
+- Aplikacja kompiluje się bez błędów.
 
-  private readonly searchChanges = new Subject<string>();
 
-  public searchValue = '';
 
-  constructor() {
-    this.searchChanges
-      .pipe(
-        debounceTime(300),
-        distinctUntilChanged(),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((query) => {
-        this.params.toolbarItemParams.onSearchChange(query);
-      });
-  }
 
-  public agInit(
-    params: IToolbarItemParams<
-      Grant,
-      unknown,
-      SearchGrantsParams
-    >,
-  ): void {
-    this.params = params;
-  }
 
-  public onSearchChange(value: string): void {
-    this.searchValue = value;
-    this.searchChanges.next(value.trim());
-  }
-}
 
 
 
+**Wyłączenie nieaktualnych tabel AG Grid**
 
+**Opis:**
 
+Usunięcie lub tymczasowe wyłączenie tabel AG Grid, które korzystają z nieobsługiwanych endpointów API lub nie są już wspierane przez backend.
 
+**Zakres prac:**
+- Identyfikacja nieaktualnych tabel.
+- Wyłączenie dostępu do tabel, które obecnie nie mogą działać poprawnie.
+- Dostosowanie nawigacji, routingu oraz powiązanych elementów interfejsu.
+- Usunięcie zbędnego kodu w przypadku funkcjonalności trwale wycofanych.
+- Weryfikacja działania pozostałych tabel.
 
+**Kryteria akceptacji:**
+- Nieobsługiwane tabele nie są dostępne dla użytkowników.
+- Pozostałe tabele działają poprawnie.
+- Aplikacja nie zawiera niedziałających odnośników do wyłączonych funkcjonalności.
 
 
-ui/search-grants/search-grants.component.html
 
-<input
-  type="search"
-  class="grant-search-input"
-  aria-label="Szukaj uprawnień"
-  placeholder="Szukaj uprawnień..."
-  [ngModel]="searchValue"
-  (ngModelChange)="onSearchChange($event)"
-/>
 
 
 
 
+**Przygotowanie planu migracji frontendowej do nowego API**
 
+**Opis:**
 
-configuration/table.config.ts
-import { SearchGrantsComponent } from '../ui/search-grants/search-grants.component';
-import type { SearchGrantsParams } from '../ui/search-grants/model/search-grants.model';
+Przygotowanie szczegółowego planu migracji aplikacji frontendowej AML DB do nowego API backendowego na podstawie przeprowadzonych analiz.
 
-const createGrantsGridConfig = (
-  onSearchChange: (query: string) => void,
-) => {
-  const toolbar = {
-    items: [
-      {
-        key: 'grant-search',
-        toolbarItem: SearchGrantsComponent,
-        alignment: 'right' as const,
-        toolbarItemParams: {
-          onSearchChange,
-        } as SearchGrantsParams,
-      },
-    ],
-  };
-
-  return {
-    colDefs,
-    defaultColDef: defaultServerSideColDef,
-    sideBar: defaultSideBar,
-    gridOptions,
-    pagination: true,
-    paginationPageSize: defaultPaginationPageSize,
-    cacheBlockSize: defaultCacheBlockSize,
-    paginationPageSizeSelector: defaultPaginationPageSizeSelector,
-    toolbar,
-    rowModelType: 'serverSide' as RowModelType,
-  };
-};
-
-export { createGrantsGridConfig };
-
-
-
-
-
-grants-overview.widget.ts
-
-
-import { signal } from '@angular/core';
-import type { GridApi } from 'ag-grid-community';
-
-import { createGrantsGridConfig } from './configuration/table.config';
-
-
-
-private readonly searchQuery = signal<string>('');
-
-private gridApi: GridApi<Grant> | null = null;
-
-protected readonly agGridConfig = createGrantsGridConfig(
-  (query: string) => {
-    if (this.searchQuery() === query) {
-      return;
-    }
-
-    this.searchQuery.set(query);
-    this.refreshGrid();
-  },
-);
-
-private refreshGrid(): void {
-  this.gridApi?.refreshServerSide({
-    purge: true,
-  });
-}
-
-
-
-protected onGridReady(params: GridReadyEvent<Grant>): void {
-  this.gridApi = params.api;
-
-  params.api.setGridOption(
-    'serverSideDatasource',
-    createDatabaseSource<Grant, GrantsQueryDto>({
-      queryParams: (queryParams: ApiPaginatedQueryParams) =>
-        this.grantQueriesApi.getGrants(queryParams, {
-          q: this.searchQuery() || undefined,
-        }),
-
-      error: (err: unknown) => {
-        const uiError = mapErrorToUiError(
-          err,
-          'Nie udało się pobrać listy uprawnień',
-        );
-
-        this.toastSvc.error(
-          collapsibleToastByTemplateConfig(
-            uiError.title,
-            this.toastRef(),
-            generateToastErrorHtml(uiError),
-          ),
-        );
-      },
-    }),
-  );
-}
-
-
-
-
-
-
-
-
-
-grants-overview.widget.html
-[toolbar]="agGridConfig.toolbar"
+**Zakres prac:**
+- Określenie strategii i kolejności migracji.
+- Identyfikacja zmian w architekturze oraz współdzielonej infrastrukturze frontendowej.
+- Określenie zakresu migracji poszczególnych modułów i tabel AG Grid.
+- Identyfikacja zależności pomiędzy zadaniami.
+- Określenie priorytetów i ryzyk technicznych.
+- Przygotowanie backlogu zadań implementacyjnych.
+
+**Kryteria akceptacji:**
+- Przygotowano plan migracji frontendowej.
+- Zdefiniowano zadania implementacyjne w Jira.
+- Określono kolejność realizacji oraz zależności.
+- Udokumentowano ryzyka i kwestie wymagające uzgodnienia z zespołem backendowym.
