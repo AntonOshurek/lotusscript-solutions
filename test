@@ -1,28 +1,15 @@
-AML DB — GOVERNANCE REST API MIGRATION
-Angular 21 / FSD / AG Grid SSRM
+==========================================================================================
+shared/api/.../api-endpoints.ts — PATCH: GOVERNANCE_ENDPOINTS
+==========================================================================================
 
-Порядок применения: 1–8. Разделы с пометкой PATCH — заменить только указанный фрагмент, остальные части файла сохранить. Пути относительно src/app. Используются уже добавленные ApiQueryPayload, ApiQueryWhere, createApiQueryResponseSchema и createQueryDatabaseSource.
-
-
-
-================================================================================
-01. shared/api/.../api-endpoints.ts — PATCH
-================================================================================
-
-В существующем GOVERNANCE_ENDPOINTS заменить только CASES и INCIDENTS:
-
-  CASES: `${environment.GOVERNANCE}/cases/query`,
-  INCIDENTS: `${environment.GOVERNANCE}/incidents/query`,
-
-Остальные endpoints (detail GET, decision, cancel, resubmit, retry, abandon) оставить.
+CASES: `${environment.GOVERNANCE}/cases/query`,
+INCIDENTS: `${environment.GOVERNANCE}/incidents/query`,
 
 
 
-================================================================================
-02. entities/governance/model/governance.model.ts — PATCH
-================================================================================
-
-Заменить INTENT_KIND целиком:
+==========================================================================================
+entities/governance/model/governance.model.ts — PATCH: INTENT_KIND
+==========================================================================================
 
 const INTENT_KIND = {
   ROW_EDIT: 'rowedit-edit',
@@ -37,13 +24,11 @@ const INTENT_KIND = {
   ABAC_CLEAR_ENTITY_ATTRIBUTE: 'abac-clear-entity-attribute',
 } as const;
 
-GovernanceCaseScope, GovernanceCaseStatus, GovernanceCaseSchema и exports сохранить. Проверить прямые сравнения с 'rowedit' в проекте. Не заменять механически family='rowedit' в resolution/simulate: это другой контракт.
 
 
-
-================================================================================
-03. entities/governance/api/queries/governance.queries.schema.ts — FULL FILE
-================================================================================
+==========================================================================================
+entities/governance/api/queries/governance.queries.schema.ts — FULL FILE
+==========================================================================================
 
 import { z } from 'zod';
 // MODEL
@@ -83,13 +68,11 @@ export {
   GovernanceIncidentDtoSchema,
 };
 
-Примечание: необычная существующая схема detail-инцидента сохранена, поскольку фактический ответ GET /incidents/{id} не представлен. Если Swagger подтверждает обычный data/meta envelope без page, заменить её на createApiResponseSchema(GovernanceIncidentSchema).
 
 
-
-================================================================================
-04. entities/governance/api/queries/governance.queries.api.ts — FULL FILE
-================================================================================
+==========================================================================================
+entities/governance/api/queries/governance.queries.api.ts — FULL FILE
+==========================================================================================
 
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
@@ -164,14 +147,15 @@ export class GovernanceQueriesApi {
   }
 
   public getIncidents(
-    state: GovernanceIncidentState,
+    state: GovernanceIncidentState | undefined,
     payload: ApiQueryPayload,
   ) {
-    const body = mergeQueryWhere(payload, {
-      field: 'state',
-      op: 'EQ',
-      values: [state],
-    });
+    const body = mergeQueryWhere(
+      payload,
+      state === undefined
+        ? undefined
+        : { field: 'state', op: 'EQ', values: [state] },
+    );
 
     return this.http
       .post<unknown>(GOVERNANCE_ENDPOINTS.INCIDENTS, body)
@@ -185,13 +169,11 @@ export class GovernanceQueriesApi {
   }
 }
 
-Если в UI Incidents существует отдельный вариант ALL, его нужно преобразовать в отсутствие дополнительного where, а не state EQ ALL. На предоставленных снимках полный тип GovernanceIncidentState не показан.
 
 
-
-================================================================================
-05. widgets/governance/to-approve/to-approve.widget.ts — FULL FILE (предлагаемый)
-================================================================================
+==========================================================================================
+widgets/governance/to-approve/to-approve.widget.ts — FULL FILE
+==========================================================================================
 
 import { Component, DestroyRef, inject, signal, TemplateRef, ViewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -235,10 +217,12 @@ export class ToApproveWidget {
 
   readonly agGridConfig = createToApproveGridConfig(
     (scope: GovernanceCaseScope) => {
+      if (this.selectedScope() === scope) return;
       this.selectedScope.set(scope);
       this.refreshGrid();
     },
     (status: GovernanceCaseStatus) => {
+      if (this.selectedStatus() === status) return;
       this.selectedStatus.set(status);
       this.refreshGrid();
     },
@@ -276,20 +260,18 @@ export class ToApproveWidget {
     const api = this.gridApi();
     if (!api) return;
 
-    api.paginationGoToFirstPage();
     api.refreshServerSide({ purge: true });
+    api.paginationGoToFirstPage();
   }
 }
 
-Решение: вместо локального applyServerSideTransaction используется refresh, чтобы сервер пересчитал scope, phase, порядок и count. Это может закрывать раскрытые detail-строки и сбрасывает страницу. Если сброс страницы после решения нежелателен, разделить refresh после решения и refresh после смены scope/status. Проверить точное имя #toastTmpl по существующему HTML и сохранить исходное значение, если оно отличается.
 
 
+==========================================================================================
+widgets/governance/to-approve/configuration/to-approve-grid.config.ts — FULL FILE
+==========================================================================================
 
-================================================================================
-06. widgets/governance/to-approve/configuration/to-approve-grid.config.ts — FULL FILE
-================================================================================
-
-import type { GridOptions, RowModelType, Toolbar } from 'ag-grid-community';
+import type { ColDef, GridOptions, RowModelType, Toolbar } from 'ag-grid-community';
 // ENTITIES
 import { type GovernanceCase, colDefs } from '@entities/governance';
 // GLOBAL CONFIGURATIONS
@@ -316,6 +298,7 @@ import { CaseDetailsComponent } from '../ui/case-details/case-details.component'
 
 const gridOptions: GridOptions<GovernanceCase> = {
   ...defaultGridOptions,
+  domLayout: 'normal',
   masterDetail: true,
   detailRowAutoHeight: true,
   detailCellRenderer: CaseDetailsComponent,
@@ -344,13 +327,23 @@ const createToApproveGridConfig = (
   };
 
   return {
-    colDefs,
+    colDefs: colDefs.map((col): ColDef<GovernanceCase> => {
+      switch (col.field) {
+        case 'createdAt':
+        case 'closedAt':
+          return { ...col, filter: false };
+        case 'refusalCode':
+          return { ...col, sortable: false };
+        default:
+          return col;
+      }
+    }),
     defaultColDef: defaultServerSideColDef,
     sideBar: defaultSideBar,
     gridOptions,
     pagination: true,
     paginationPageSize: defaultPaginationPageSize,
-    cacheBlockSize: defaultCacheBlockSize,
+    cacheBlockSize: Math.min(defaultCacheBlockSize, 200),
     paginationPageSizeSelector: defaultPaginationPageSizeSelector,
     toolbar: defaultToolbar,
     rowModelType: 'serverSide' as RowModelType,
@@ -359,108 +352,137 @@ const createToApproveGridConfig = (
 
 export { createToApproveGridConfig };
 
-Проверить: defaultCacheBlockSize — положительное целое <= 200 (или фактический лимит сервера); размеры страниц и cache blocks не обязаны совпадать, но удобнее использовать совместимые значения. Например, block=50 и page sizes 25/50/100/200. Не менять глобальные настройки без проверки других таблиц.
+
+
+==========================================================================================
+widgets/governance/to-approve/ui/to-approve.widget.html — PATCH: ag-grid-angular attributes
+==========================================================================================
+
+[pagination]="agGridConfig.pagination"
+[paginationPageSize]="agGridConfig.paginationPageSize"
+[cacheBlockSize]="agGridConfig.cacheBlockSize"
+[paginationPageSizeSelector]="agGridConfig.paginationPageSizeSelector"
 
 
 
-================================================================================
-07. widgets/governance/to-approve/ui/to-approve.widget.html — PATCH
-================================================================================
+==========================================================================================
+entities/governance/ui/case-grid/configuration/case-grid.config.ts — FULL FILE
+==========================================================================================
 
-В существующем <ag-grid-angular> добавить или раскомментировать bindings:
+import type { ColDef, GridOptions } from 'ag-grid-community';
+// MODEL
+import type { GovernanceCase } from '../../../model/governance.model';
+import { GOVERNANCE_INTENT_KIND_LABEL } from '../../../model/ui/governance-labels.model';
+// TABLE
+import { formatDateTimeValue } from '@shared/table';
+// GLOBAL CONFIGURATIONS
+import { defaultColDef, defaultGridOptions } from '@shared/ui/ag-grid/ag-grid-table.config';
 
-  [pagination]="agGridConfig.pagination"
-  [paginationPageSize]="agGridConfig.paginationPageSize"
-  [cacheBlockSize]="agGridConfig.cacheBlockSize"
-  [paginationPageSizeSelector]="agGridConfig.paginationPageSizeSelector"
+const colDefs: ColDef<GovernanceCase>[] = [
+  {
+    headerName: 'Target',
+    cellRenderer: 'agGroupCellRenderer',
+    field: 'targetCode',
+    flex: 1,
+    minWidth: 160,
+  },
+  {
+    headerName: 'Rodzaj wniosku',
+    field: 'intentKind',
+    flex: 1,
+    minWidth: 160,
+    valueFormatter: ({ value }) =>
+      GOVERNANCE_INTENT_KIND_LABEL[value ?? ''] ?? value ?? '',
+  },
+  {
+    headerName: 'Maker',
+    field: 'maker',
+    valueGetter: (params) => params.data?.maker ?? '',
+    width: 200,
+  },
+  {
+    headerName: 'Status wniosku',
+    field: 'phase',
+    valueGetter: (params) => params.data?.phase ?? 'UNKNOWN',
+    flex: 1,
+    cellClassRules: {
+      'in-review-case-cell': ({ data }) => data?.phase === 'IN_REVIEW',
+      'closed-case-cell': ({ data }) => data?.phase !== 'IN_REVIEW',
+    },
+    minWidth: 200,
+  },
+  {
+    headerName: 'Data Utworzenia',
+    field: 'createdAt',
+    valueGetter: (params) => params.data?.createdAt ?? '',
+    flex: 1,
+    minWidth: 200,
+    valueFormatter: formatDateTimeValue,
+  },
+  {
+    headerName: 'Data zamknięcia',
+    field: 'closedAt',
+    valueGetter: (params) =>
+      params.data?.phase === 'CLOSED' ? params.data?.closedAt : '-',
+    flex: 1,
+    minWidth: 200,
+    valueFormatter: formatDateTimeValue,
+  },
+  {
+    headerName: 'Przyczyna niewprowadzenia zmiany',
+    field: 'refusalCode',
+    minWidth: 200,
+    flex: 1,
+    wrapText: true,
+    autoHeight: true,
+    valueFormatter: ({ value }) => value ?? '-',
+  },
+  {
+    headerName: 'Wynik',
+    field: 'outcome',
+    valueGetter: (params) => params.data?.outcome ?? '-',
+    width: 200,
+  },
+];
 
-Сохранить существующие bindings:
+const gridOptions: GridOptions<GovernanceCase> = {
+  ...defaultGridOptions,
+  domLayout: 'autoHeight',
+  defaultColDef,
+  columnDefs: colDefs,
+};
 
-  [columnDefs]="agGridConfig.colDefs"
-  [defaultColDef]="agGridConfig.defaultColDef"
-  [sideBar]="agGridConfig.sideBar"
-  [gridOptions]="agGridConfig.gridOptions"
-  [toolbar]="agGridConfig.toolbar"
-  [rowModelType]="agGridConfig.rowModelType"
-  (gridReady)="onGridReady($event)"
-
-Не удалять классы, размеры, другие обработчики и ng-template для toast. Полный исходный HTML не предоставлен. Если pagination уже задана внутри gridOptions или шаблона, избегать противоречащих друг другу значений.
+export { colDefs, gridOptions };
 
 
 
-================================================================================
-08. widgets/governance/incidents/... — PATCH / ШАБЛОН АДАПТАЦИИ
-================================================================================
+==========================================================================================
+widgets/governance/incidents/... — PATCH TEMPLATE: datasource callback
+==========================================================================================
 
-В IncidentsWidget заменить createTemporaryDatabaseSource на createQueryDatabaseSource из @shared/table. Сохранить фактические типы строки и обработчик ошибки из текущего виджета. Пример callback (selectedState — условное имя, сверить с кодом):
-
-  (payload) => this.governanceQueriesApi.getIncidents(
-    this.selectedState(),
-    payload,
-  )
-
-В конфигурации и HTML включить те же 4 параметра пагинации, что в разделах 06–07. Обязательно сохранить фильтр OPEN, если это очередь открытых инцидентов: сервер больше не устанавливает OPEN по умолчанию. Полный исходный IncidentsWidget не предоставлен.
+(payload) => this.governanceQueriesApi.getIncidents(
+  this.selectedState(),
+  payload,
+),
 
 
 
-================================================================================
-09. entities/governance/ui/case-grid/configuration/case-grid.config.ts — ПРОВЕРКА
-================================================================================
+==========================================================================================
+widgets/governance/incidents/... — PATCH TEMPLATE: grid config properties
+==========================================================================================
 
-Не заменять весь файл: исходные colDefs не предоставлены. Сохранить форматтеры, labels и cell renderers. Проверить разрешённые сервером поля.
-
-Sort + Filter: caseId, phase, outcome, intentKind, intentRefId, targetCode,
-stageCursor, generation, maker, caseVersion, createdAt, closedAt, priority.
-Filter only: refusalCode, stageTotal, quorumFilled, quorumTotal, actionable.
-Search: intentKind, targetCode, maker.
-quorumByRole: sortable: false, filter: false.
-
-createdAt/closedAt — timestamp: старый общий mapper выдаёт YYYY-MM-DD,
-что не соответствует timestamp с offset. До реализации корректного
-маппинга календарного дня в диапазон timestamp отключить фильтры этих
-колонок в серверной таблице (filter: false), сортировку сохранить.
-Не отключать общий colDefs для всех потребителей без проверки.
-Если Advanced Filter включён, отдельно исключить неподдерживаемые поля.
+pagination: true,
+paginationPageSize: defaultPaginationPageSize,
+cacheBlockSize: Math.min(defaultCacheBlockSize, 200),
+paginationPageSizeSelector: defaultPaginationPageSizeSelector,
 
 
 
-================================================================================
-10. ПРОВЕРКА ПАГИНАЦИИ / ОБЩИЙ DATASOURCE
-================================================================================
+==========================================================================================
+widgets/governance/incidents/... — PATCH TEMPLATE: ag-grid-angular attributes
+==========================================================================================
 
-Уже существующий createQueryDatabaseSource должен запрашивать BROWSE,
-startRow = params.request.startRow, limit = endRow - startRow, count = true.
-В success передаётся rowData = response.data и rowCount из page.count.value,
-если count не capped. Не использовать response.page.size как total.
-
-При capped=true не представлять count.value как точный total. Для навигации
-нужен отдельный согласованный предел доступных строк (по умолчанию 100000)
-и отображение 100000+. Иначе текущий общий datasource может запросить
-startRow + limit выше серверного предела. Не менять глобальную политику
-без проверки реального server configuration. Это отдельный edge case.
-
-Проверить Network:
-POST /api/governance/v1/cases/query?scope=INBOX
-{
-  "mode": "BROWSE",
-  "startRow": 0,
-  "limit": 50,
-  "count": true,
-  "where": { "field": "phase", "op": "NE", "values": ["CLOSED"] }
-}
-
-Следующий блок: startRow=50 при cacheBlockSize=50.
-При pageSize=25 и blockSize=50 следующая страница может использовать кеш,
-поэтому отдельный HTTP-запрос не обязателен на каждом клике.
-При ALL фильтр phase отсутствует, если его не добавил сам пользователь.
-При выборе COMPLETED: phase EQ CLOSED.
-При наличии column filter: оба условия объединены через AND.
-При отсутствии sort не отправлять искусственную сортировку: BROWSE
-сохраняет backend default priority ASC, caseId DESC.
-Проверить переход на первую страницу после изменения scope/status.
-Проверить обновление count после закрытия заявки.
-Проверить masterDetail, раскрытие и ошибки загрузки.
-
-Код составлен по фотографиям и migration-documentation.txt, не компилировался
-в репозитории. Изменения detail endpoints не предполагались. Полные исходники
-HTML, IncidentsWidget, colDefs и значения глобальных настроек не предоставлены.
+[pagination]="agGridConfig.pagination"
+[paginationPageSize]="agGridConfig.paginationPageSize"
+[cacheBlockSize]="agGridConfig.cacheBlockSize"
+[paginationPageSizeSelector]="agGridConfig.paginationPageSizeSelector"
