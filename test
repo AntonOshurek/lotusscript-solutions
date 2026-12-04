@@ -1,126 +1,323 @@
 // ============================================================================
-// src/app/entities/governance/model/decision/governance-case-decision-options.ts
-// FULL FILE
+// entities/governance/model/governance-incident.model.ts — FULL FILE
 // ============================================================================
+import { z } from 'zod';
 
-import type { GovernanceDecisionOptions } from './governance-decision.model';
+const GovernanceIncidentStateSchema = z.enum(['OPEN', 'RESOLVED_RETRY', 'RESOLVED_ABANDONED']);
+const GovernanceIncidentRetryBySchema = z.enum(['MAKER', 'ADMIN', 'NONE']);
+const GovernanceIncidentSchema = z.object({
+  incidentId: z.number().int(),
+  executionId: z.number().int(),
+  caseId: z.number().int(),
+  state: GovernanceIncidentStateSchema,
+  retryBy: GovernanceIncidentRetryBySchema,
+  reasonRef: z.string().nullish(),
+  createdAt: z.string(),
+  resolvedAt: z.string().nullish(),
+  caseMaker: z.string(),
+  caseReadable: z.boolean(),
+});
+type GovernanceIncidentState = z.infer<typeof GovernanceIncidentStateSchema>;
+type GovernanceIncidentRetryBy = z.infer<typeof GovernanceIncidentRetryBySchema>;
+type GovernanceIncident = z.infer<typeof GovernanceIncidentSchema>;
+type IncidentDecisionKind = 'ABANDON' | 'RETRY';
+export type { GovernanceIncident, GovernanceIncidentState, GovernanceIncidentRetryBy, IncidentDecisionKind };
+export { GovernanceIncidentSchema, GovernanceIncidentStateSchema, GovernanceIncidentRetryBySchema };
 
-type GovernanceDecisionKind = 'APPROVE' | 'REJECT' | 'RETURN' | 'WITHDRAW';
-type GovernanceCaseDecisionOptions = GovernanceDecisionOptions<GovernanceDecisionKind>;
 
-const GOVERNANCE_CASE_DECISION_OPTIONS: Record<GovernanceDecisionKind, GovernanceCaseDecisionOptions> = {
-  APPROVE: { value: 'APPROVE', label: 'Zatwierdź', requireReason: false },
-  REJECT: { value: 'REJECT', label: 'Odrzuć', requireReason: false },
-  RETURN: { value: 'RETURN', label: 'Zwróć do poprawy', requireReason: true },
-  WITHDRAW: { value: 'WITHDRAW', label: 'Wycofaj', requireReason: false },
+
+// ============================================================================
+// entities/governance/index.ts — ADD TO EXISTING EXPORTS
+// ============================================================================
+export type { GovernanceIncidentRetryBy } from './model/governance-incident.model';
+
+
+
+// ============================================================================
+// shared/api/endpoints/api-endpoints.ts — REPLACE GOVERNANCE_ENDPOINTS ONLY
+// ============================================================================
+const GOVERNANCE_ENDPOINTS = {
+  CASES: `${environment.GOVERNANCE}/cases/query`,
+  CASE: (caseId: string): string => `${environment.GOVERNANCE}/cases/${caseId}`,
+  CASE_DECISION: (caseId: string): string => `${environment.GOVERNANCE}/cases/${caseId}/decisions`,
+  CASE_CANCEL: (caseId: string): string => `${environment.GOVERNANCE}/cases/${caseId}/cancel`,
+  CASE_RESUBMIT: (caseId: string): string => `${environment.GOVERNANCE}/cases/${caseId}/resubmit`,
+  CASE_INCIDENTS: (caseId: string): string => `${environment.GOVERNANCE}/cases/${caseId}/incidents/query`,
+  INCIDENTS: `${environment.GOVERNANCE}/incidents/query`,
+  INCIDENT: (incId: string): string => `${environment.GOVERNANCE}/incidents/${incId}`,
+  INCIDENT_DECISION_ABANDON: (incId: string): string => `${environment.GOVERNANCE}/incidents/${incId}/abandon`,
+  INCIDENT_DECISION_RETRY: (incId: string): string => `${environment.GOVERNANCE}/incidents/${incId}/retry`,
+  CASE_INCIDENT_ABANDON: (caseId: string, incidentId: string): string =>
+    `${environment.GOVERNANCE}/cases/${caseId}/incidents/${incidentId}/abandon`,
+  CASE_INCIDENT_RETRY: (caseId: string, incidentId: string): string =>
+    `${environment.GOVERNANCE}/cases/${caseId}/incidents/${incidentId}/retry`,
 };
 
-export type { GovernanceDecisionKind };
-export { GOVERNANCE_CASE_DECISION_OPTIONS };
+
+
+// ============================================================================
+// entities/governance/api/commands/governance.commands.dto.model.ts — REPLACE INTERFACE
+// ============================================================================
+interface GovernanceIncidentDecisionResponse {
+  incidentId: number;
+  caseId: number;
+  state: GovernanceIncidentState;
+  idempotencyKey?: string | null;
+}
 
 
 
 // ============================================================================
-// src/app/features/governance/case-decision/model/case-decision-notifications.model.ts
-// PATCH: CONFIRM_MAKE_DECISION_NOTIFICATION / SUCCESS_MAKE_DECISION_NOTIFICATION
+// entities/governance/api/commands/governance-commands.api.ts — ADD METHODS INSIDE CLASS
 // ============================================================================
+public caseIncidentRetry(body: GovernanceIncidentDecisionRequestBody, caseId: string, incId: string) {
+  return this.http.post<GovernanceIncidentDecisionResponseDto>(
+    GOVERNANCE_ENDPOINTS.CASE_INCIDENT_RETRY(caseId, incId),
+    { reason: body.reason },
+  );
+}
 
-const CONFIRM_MAKE_DECISION_NOTIFICATION: ApproveMakeDecisionNotifications = {
-  APPROVE: { title: 'Zatwierdzenie wniosku', html: 'Czy na pewno chcesz zatwierdzić ten wniosek?' },
-  REJECT: { title: 'Odrzucenie wniosku', html: 'Czy na pewno chcesz odrzucić ten wniosek?' },
-  RETURN: {
-    title: 'Zwrot wniosku do poprawy',
-    html: '<p>Czy na pewno chcesz zwrócić ten wniosek do poprawy?</p>',
-  },
-  WITHDRAW: {
-    title: 'Wycofanie decyzji',
-    html: '<p>Czy na pewno chcesz wycofać swoją decyzję na bieżącym etapie?</p>',
-  },
-};
-
-const SUCCESS_MAKE_DECISION_NOTIFICATION: ApproveMakeDecisionNotifications = {
-  APPROVE: { title: 'Wniosek został zatwierdzony', html: 'Wniosek został pomyślnie zatwierdzony.' },
-  REJECT: { title: 'Wniosek został odrzucony', html: 'Wniosek został pomyślnie odrzucony.' },
-  RETURN: {
-    title: 'Wniosek został zwrócony do poprawy',
-    html: '<p>Wniosek został zwrócony do autora.</p><p>Autor może ponownie przekazać wniosek do akceptacji.</p>',
-  },
-  WITHDRAW: {
-    title: 'Decyzja została wycofana',
-    html: '<p>Twoja decyzja na bieżącym etapie została wycofana.</p>',
-  },
-};
+public caseIncidentAbandon(body: GovernanceIncidentDecisionRequestBody, caseId: string, incId: string) {
+  return this.http.post<GovernanceIncidentDecisionResponseDto>(
+    GOVERNANCE_ENDPOINTS.CASE_INCIDENT_ABANDON(caseId, incId),
+    { reason: body.reason },
+  );
+}
 
 
 
-<!-- ========================================================================
- src/app/features/governance/case-decision/ui/case-decision-toolbar/case-decision-toolbar.component.html
- PATCH: INSERT RETURN BUTTON BETWEEN REJECT AND WITHDRAW
- ======================================================================== -->
+// ============================================================================
+// entities/governance/api/queries/governance.queries.api.ts — ADD METHOD INSIDE CLASS
+// ============================================================================
+public getCaseIncidents(caseId: string, payload: ApiQueryPayload) {
+  return this.http.post<unknown>(GOVERNANCE_ENDPOINTS.CASE_INCIDENTS(caseId), payload)
+    .pipe(map(response => GovernanceIncidentsDtoSchema.parse(response)));
+}
 
+
+
+// ============================================================================
+// features/governance/incident-decision/model/incident-decision.model.ts — FULL FILE
+// ============================================================================
+import type { IncidentDecisionKind, GovernanceIncidentDecisionRequestBody } from '@entities/governance';
+
+interface IncidentDecideProps {
+  incId: number;
+  caseId: number;
+  retryBy: 'MAKER' | 'ADMIN';
+  decisionKind: IncidentDecisionKind;
+  decisionPayload: GovernanceIncidentDecisionRequestBody;
+}
+export type { IncidentDecideProps };
+
+
+
+// ============================================================================
+// features/governance/incident-decision/incident-decision.feature.ts — REPLACE METHODS
+// ============================================================================
+public decide(props: IncidentDecideProps): void {
+  const { decisionPayload, decisionKind, retryBy } = props;
+  if (!decisionPayload || (retryBy !== 'MAKER' && retryBy !== 'ADMIN') ||
+      !Number.isSafeInteger(props.incId) || props.incId <= 0 ||
+      !Number.isSafeInteger(props.caseId) || props.caseId <= 0) {
+    this.incidentDecisionDialogService.openInvalidPayload();
+    return;
+  }
+  const reason = decisionPayload.reason?.trim();
+  if (!reason) {
+    this.incidentDecisionDialogService.openReasonRequired();
+    return;
+  }
+  if (reason.length > 500) {
+    this.incidentDecisionDialogService.openInvalidPayload();
+    return;
+  }
+  const preparedProps: IncidentDecideProps = { ...props, decisionPayload: { reason } };
+  switch (decisionKind) {
+    case 'ABANDON':
+      this.incidentDecisionDialogService.abandonConfirmation(() => this.abandon(preparedProps));
+      return;
+    case 'RETRY':
+      this.incidentDecisionDialogService.retryConfirmation(() => this.retry(preparedProps));
+      return;
+    default: {
+      const unhandledKind: never = decisionKind;
+      throw new Error(`Unhandled incident decision kind: ${unhandledKind}`);
+    }
+  }
+}
+
+private abandon(props: IncidentDecideProps): void {
+  this.executeDecision(() => props.retryBy === 'MAKER'
+    ? this.governanceCommandsApi.caseIncidentAbandon(props.decisionPayload, String(props.caseId), String(props.incId))
+    : this.governanceCommandsApi.incidentAbandon(props.decisionPayload, String(props.incId)), props);
+}
+
+private retry(props: IncidentDecideProps): void {
+  this.executeDecision(() => props.retryBy === 'MAKER'
+    ? this.governanceCommandsApi.caseIncidentRetry(props.decisionPayload, String(props.caseId), String(props.incId))
+    : this.governanceCommandsApi.incidentRetry(props.decisionPayload, String(props.incId)), props);
+}
+
+private executeDecision(
+  createRequest: () => Observable<{ data: GovernanceIncidentDecisionResponse }>,
+  { incId, caseId, decisionKind }: IncidentDecideProps,
+): void {
+  this.loaderService.show();
+  defer(createRequest).pipe(
+    finalize(() => this.loaderService.hide()),
+  ).subscribe({
+    next: () => {
+      this.governanceRefreshEvent.refreshIncident(incId);
+      this.governanceRefreshEvent.refreshCase(caseId);
+      this.incidentDecisionDialogService.success(decisionKind);
+    },
+    error: (error: unknown) => {
+      this.governanceRefreshEvent.refreshIncident(incId);
+      this.governanceRefreshEvent.refreshCase(caseId);
+      this.incidentDecisionDialogService.openResponseError(error);
+    },
+  });
+}
+
+// REMOVE unused import: retryOnConflict (if no other usage in this file)
+
+
+
+// ============================================================================
+// features/governance/incident-decision/ui/incident-decision-toolbar/incident-decision-toolbar.component.ts
+// REPLACE canMakeDecision AND onDecisionButton; ADD inputs
+// ============================================================================
+readonly currentSubjectCode = input<string | null>(null);
+readonly adminAllowed = input(false);
+
+readonly canMakeDecision = computed(() => {
+  const incident = this.governanceIncident();
+  if (incident.state !== 'OPEN') return false;
+  switch (incident.retryBy) {
+    case 'MAKER': return this.currentSubjectCode() === incident.caseMaker;
+    case 'ADMIN': return this.adminAllowed();
+    default: return false;
+  }
+});
+
+onDecisionButton(decisionKind: IncidentDecisionKind): void {
+  if (!this.canMakeDecision()) return;
+  const incident = this.governanceIncident();
+  const retryBy = incident.retryBy;
+  if (retryBy === 'NONE') return;
+  this.textAreaModel.set('');
+  const payload: IncidentDecideProps = {
+    decisionKind,
+    incId: incident.incidentId,
+    caseId: incident.caseId,
+    retryBy,
+    decisionPayload: { reason: '' },
+  };
+  this.modalService.open({ params: { status: 'success' } }, this.customizedTemp)
+    .result.then(() => {
+      const reason = this.textAreaModel().trim();
+      if (!reason || reason.length > 500) return;
+      const current = this.governanceIncident();
+      if (!this.canMakeDecision() || current.incidentId !== payload.incId ||
+          current.caseId !== payload.caseId || current.retryBy !== payload.retryBy) return;
+      this.incidentDecisionFeature.decide({ ...payload, decisionPayload: { reason } });
+    }, () => {}).finally(() => this.textAreaModel.set(''));
+}
+
+
+
+// ============================================================================
+// features/governance/incident-decision/ui/incident-decision-toolbar/incident-decision-toolbar.component.html
+// REPLACE FILE
+// ============================================================================
 <button
-  [mtTooltip]="!canMakeDecision() ? 'Zwrócić wniosek można tylko dla spraw ze statusem IN_REVIEW' : ''"
-  placement="bottom"
-  mtButton="outline"
-  class="lmn-ml-8px"
-  size="sm"
+  [mtTooltip]="!canMakeDecision() ? 'Operacja niedostępna dla tego incydentu lub użytkownika' : ''"
+  placement="bottom" mtButton="outline" size="sm"
   [disabled]="!canMakeDecision()"
-  (click)="onDecisionButton(GOVERNANCE_DECISION_OPTIONS.RETURN.value)"
->
-  {{ GOVERNANCE_DECISION_OPTIONS.RETURN.label }}
+  (click)="onDecisionButton(GOVERNANCE_INCIDENT_DECISION_OPTIONS.ABANDON.value)">
+  {{ GOVERNANCE_INCIDENT_DECISION_OPTIONS.ABANDON.label }}
 </button>
+<button
+  [mtTooltip]="!canMakeDecision() ? 'Operacja niedostępna dla tego incydentu lub użytkownika' : ''"
+  placement="bottom" mtButton="outline" class="lmn-ml-8px" size="sm"
+  [disabled]="!canMakeDecision()"
+  (click)="onDecisionButton(GOVERNANCE_INCIDENT_DECISION_OPTIONS.RETRY.value)">
+  {{ GOVERNANCE_INCIDENT_DECISION_OPTIONS.RETRY.label }}
+</button>
+<ng-template #reasonModalTemplate let-modal>
+  <div class="lmn-modal-header">
+    <div class="lmn-font-size-lg lmn-modal-title">Uzasadnienie decyzji</div>
+  </div>
+  <div class="lmn-modal-body">
+    <div class="lmn-mb-12px">Podaj uzasadnienie decyzji dotyczącej incydentu (1–500 znaków).</div>
+    <mt-textarea inputLabel="Uzasadnienie decyzji" size="md"
+      [ngModel]="textAreaModel()" (ngModelChange)="textAreaModel.set($event)" />
+    <div>{{ textAreaModel().trim().length }} / 500</div>
+  </div>
+  <div class="lmn-modal-footer lmn-justify-content-end">
+    <button class="lmn-btn lmn-btn-secondary" (click)="modal.dismiss('cancel')">Anuluj</button>
+    <button class="lmn-btn lmn-btn-primary"
+      [disabled]="!textAreaModel().trim() || textAreaModel().trim().length > 500"
+      (click)="modal.close('save')">Kontynuuj</button>
+  </div>
+</ng-template>
 
-<!-- PATCH: REPLACE TEXT IN reasonModalTemplate -->
-<div class="lmn-d-flex lmn-align-items-center lmn-mb-12px">
-  Wybrana decyzja wymaga podania uzasadnienia.
+
+
+// ============================================================================
+// widgets/governance/incidents/ui/incident-details/incident-details.component.ts
+// ADD IMPORT AND CLASS MEMBER (MERGE IMPORTS)
+// ============================================================================
+import { MeStore } from '@entities/me';
+
+private readonly meStore = inject(MeStore);
+readonly currentSubjectCode = computed(() => this.meStore.me()()?.soeId ?? null);
+// ADD computed to @angular/core import.
+
+
+
+// ============================================================================
+// widgets/governance/incidents/ui/incident-details/incident-details.component.html
+// REPLACE detail DIV ONLY; KEEP toast TEMPLATE
+// ============================================================================
+<div class="detail">
+  @let govInc = governanceIncident();
+  @let case = governanceCase();
+  @let targetCode = case?.targetCode;
+  @let refId = case?.intentRefId;
+  @let phase = case?.phase;
+  @if (govInc) {
+    <div class="detail__actions">
+      @if (govInc.retryBy !== 'NONE') {
+        <app-incident-decision-toolbar
+          [governanceIncident]="govInc"
+          [currentSubjectCode]="currentSubjectCode()" />
+      }
+    </div>
+    @if (govInc.caseReadable) {
+      <app-case-grid [caseId]="govInc.caseId" (output)="onCaseGridOutputListener($event)" />
+      @if (detailsType() === 'ATTRIBUTE' && refId) {
+        <app-change-attribute-command-view [intentRefId]="refId" />
+      }
+      @if (detailsType() === 'ROW_EDIT' && phase && targetCode && refId) {
+        <app-row-edit-diff [casePhase]="phase" [targetCode]="targetCode" [refId]="refId" />
+      }
+    } @else {
+      <p>Brak dostępu do szczegółów powiązanego wniosku.</p>
+    }
+  }
 </div>
 
 
 
 // ============================================================================
-// src/app/features/governance/case-decision/ui/case-decision-toolbar/case-decision-toolbar.component.ts
-// PATCH: INSERT AT START OF onDecisionButton()
+// widgets/governance/incidents/incidents.widget.ts — REPLACE CONSTRUCTOR
 // ============================================================================
-
-if (!this.canMakeDecision()) {
-  return;
+constructor() {
+  this.governanceRefreshEvent.refreshIncident$
+    .pipe(takeUntilDestroyed(this.destroyRef))
+    .subscribe(() => this.refreshGrid());
 }
-this.textAreaModel.set('');
-
-
-
-// ============================================================================
-// src/app/entities/governance/api/commands/governance-commands.api.ts
-// PATCH: REPLACE THREE METHODS
-// ============================================================================
-
-public caseDecision(dto: GovernanceDecisionRequestDto, caseId: string) {
-  const body: GovernanceDecisionRequestDto = {
-    kind: dto.kind,
-    expectedCaseVersion: dto.expectedCaseVersion,
-    ...(dto.reason !== undefined && { reason: dto.reason }),
-  };
-  return this.http.post<GovernanceCaseDecisionResponseDto>(
-    GOVERNANCE_ENDPOINTS.CASE_DECISION(caseId), body,
-  );
-}
-
-public caseCancel(dto: GovernanceCaseCancelRequestDto, caseId: string) {
-  const body: GovernanceCaseCancelRequestDto = {
-    expectedCaseVersion: dto.expectedCaseVersion,
-    ...(dto.reason !== undefined && { reason: dto.reason }),
-  };
-  return this.http.post<GovernanceCaseDecisionResponseDto>(
-    GOVERNANCE_ENDPOINTS.CASE_CANCEL(caseId), body,
-  );
-}
-
-public caseResubmit(dto: GovernanceCaseResubmitRequestDto, caseId: string) {
-  const body: GovernanceCaseResubmitRequestDto = {
-    expectedCaseVersion: dto.expectedCaseVersion,
-    ...(dto.reason !== undefined && { reason: dto.reason }),
-  };
-  return this.http.post<GovernanceCaseDecisionResponseDto>(
-    GOVERNANCE_ENDPOINTS.CASE_RESUBMIT(caseId), body,
-  );
-}
+// REMOVE updateIncident and unused catchError, EMPTY, map, mergeMap imports.
+// KEEP existing createQueryDatabaseSource and onGridReady.
