@@ -1,39 +1,18 @@
 // ============================================================================
 // src/app/entities/governance/model/decision/governance-case-decision-options.ts
-// FULL FILE — RETURN support (apply when RETURN is enabled in the feature)
+// FULL FILE
 // ============================================================================
 
-// MODEL
 import type { GovernanceDecisionOptions } from './governance-decision.model';
 
+type GovernanceDecisionKind = 'APPROVE' | 'REJECT' | 'RETURN' | 'WITHDRAW';
 type GovernanceCaseDecisionOptions = GovernanceDecisionOptions<GovernanceDecisionKind>;
 
-type GovernanceDecisionKind = 'APPROVE' | 'REJECT' | 'RETURN' | 'WITHDRAW';
-
-const GOVERNANCE_CASE_DECISION_OPTIONS: Record<
-  GovernanceDecisionKind,
-  GovernanceCaseDecisionOptions
-> = {
-  APPROVE: {
-    value: 'APPROVE',
-    label: 'Zatwierdź',
-    requireReason: false,
-  },
-  REJECT: {
-    value: 'REJECT',
-    label: 'Odrzuć',
-    requireReason: false,
-  },
-  RETURN: {
-    value: 'RETURN',
-    label: 'Zwróć do poprawy',
-    requireReason: true,
-  },
-  WITHDRAW: {
-    value: 'WITHDRAW',
-    label: 'Wycofaj',
-    requireReason: false,
-  },
+const GOVERNANCE_CASE_DECISION_OPTIONS: Record<GovernanceDecisionKind, GovernanceCaseDecisionOptions> = {
+  APPROVE: { value: 'APPROVE', label: 'Zatwierdź', requireReason: false },
+  REJECT: { value: 'REJECT', label: 'Odrzuć', requireReason: false },
+  RETURN: { value: 'RETURN', label: 'Zwróć do poprawy', requireReason: true },
+  WITHDRAW: { value: 'WITHDRAW', label: 'Wycofaj', requireReason: false },
 };
 
 export type { GovernanceDecisionKind };
@@ -41,49 +20,107 @@ export { GOVERNANCE_CASE_DECISION_OPTIONS };
 
 
 
-
 // ============================================================================
-// src/app/entities/governance/model/lib/get-governance-kind.ts
-// FULL FILE — only if the previous switch correction has not been applied
+// src/app/features/governance/case-decision/model/case-decision-notifications.model.ts
+// PATCH: CONFIRM_MAKE_DECISION_NOTIFICATION / SUCCESS_MAKE_DECISION_NOTIFICATION
 // ============================================================================
 
-// MODEL
-import { INTENT_KIND } from '../governance.model';
-
-type GovernanceIntentKindType =
-  | 'ROW_EDIT'
-  | 'ATTRIBUTE'
-  | 'GRANT'
-  | 'ROLE'
-  | 'GROUP'
-  | 'UNKNOWN_TYPE';
-
-const getGovernanceKind = (intentKind: string): GovernanceIntentKindType => {
-  switch (intentKind) {
-    case INTENT_KIND.ROW_EDIT:
-    case INTENT_KIND.ROW_EDIT_CREATE:
-    case INTENT_KIND.ROW_EDIT_DELETE:
-      return 'ROW_EDIT';
-
-    case INTENT_KIND.ABAC_SET_ENTITY_ATTRIBUTE:
-    case INTENT_KIND.ABAC_CLEAR_ENTITY_ATTRIBUTE:
-      return 'ATTRIBUTE';
-
-    case INTENT_KIND.ABAC_ISSUE_GRANT:
-    case INTENT_KIND.ABAC_REVOKE_GRANT:
-    case INTENT_KIND.ABAC_CORRECT_GRANT:
-      return 'GRANT';
-
-    case INTENT_KIND.ABAC_CREATE_ROLE:
-      return 'ROLE';
-
-    case INTENT_KIND.ABAC_MAP_GROUP:
-      return 'GROUP';
-
-    default:
-      return 'UNKNOWN_TYPE';
-  }
+const CONFIRM_MAKE_DECISION_NOTIFICATION: ApproveMakeDecisionNotifications = {
+  APPROVE: { title: 'Zatwierdzenie wniosku', html: 'Czy na pewno chcesz zatwierdzić ten wniosek?' },
+  REJECT: { title: 'Odrzucenie wniosku', html: 'Czy na pewno chcesz odrzucić ten wniosek?' },
+  RETURN: {
+    title: 'Zwrot wniosku do poprawy',
+    html: '<p>Czy na pewno chcesz zwrócić ten wniosek do poprawy?</p>',
+  },
+  WITHDRAW: {
+    title: 'Wycofanie decyzji',
+    html: '<p>Czy na pewno chcesz wycofać swoją decyzję na bieżącym etapie?</p>',
+  },
 };
 
-export type { GovernanceIntentKindType };
-export { getGovernanceKind };
+const SUCCESS_MAKE_DECISION_NOTIFICATION: ApproveMakeDecisionNotifications = {
+  APPROVE: { title: 'Wniosek został zatwierdzony', html: 'Wniosek został pomyślnie zatwierdzony.' },
+  REJECT: { title: 'Wniosek został odrzucony', html: 'Wniosek został pomyślnie odrzucony.' },
+  RETURN: {
+    title: 'Wniosek został zwrócony do poprawy',
+    html: '<p>Wniosek został zwrócony do autora.</p><p>Autor może ponownie przekazać wniosek do akceptacji.</p>',
+  },
+  WITHDRAW: {
+    title: 'Decyzja została wycofana',
+    html: '<p>Twoja decyzja na bieżącym etapie została wycofana.</p>',
+  },
+};
+
+
+
+<!-- ========================================================================
+ src/app/features/governance/case-decision/ui/case-decision-toolbar/case-decision-toolbar.component.html
+ PATCH: INSERT RETURN BUTTON BETWEEN REJECT AND WITHDRAW
+ ======================================================================== -->
+
+<button
+  [mtTooltip]="!canMakeDecision() ? 'Zwrócić wniosek można tylko dla spraw ze statusem IN_REVIEW' : ''"
+  placement="bottom"
+  mtButton="outline"
+  class="lmn-ml-8px"
+  size="sm"
+  [disabled]="!canMakeDecision()"
+  (click)="onDecisionButton(GOVERNANCE_DECISION_OPTIONS.RETURN.value)"
+>
+  {{ GOVERNANCE_DECISION_OPTIONS.RETURN.label }}
+</button>
+
+<!-- PATCH: REPLACE TEXT IN reasonModalTemplate -->
+<div class="lmn-d-flex lmn-align-items-center lmn-mb-12px">
+  Wybrana decyzja wymaga podania uzasadnienia.
+</div>
+
+
+
+// ============================================================================
+// src/app/features/governance/case-decision/ui/case-decision-toolbar/case-decision-toolbar.component.ts
+// PATCH: INSERT AT START OF onDecisionButton()
+// ============================================================================
+
+if (!this.canMakeDecision()) {
+  return;
+}
+this.textAreaModel.set('');
+
+
+
+// ============================================================================
+// src/app/entities/governance/api/commands/governance-commands.api.ts
+// PATCH: REPLACE THREE METHODS
+// ============================================================================
+
+public caseDecision(dto: GovernanceDecisionRequestDto, caseId: string) {
+  const body: GovernanceDecisionRequestDto = {
+    kind: dto.kind,
+    expectedCaseVersion: dto.expectedCaseVersion,
+    ...(dto.reason !== undefined && { reason: dto.reason }),
+  };
+  return this.http.post<GovernanceCaseDecisionResponseDto>(
+    GOVERNANCE_ENDPOINTS.CASE_DECISION(caseId), body,
+  );
+}
+
+public caseCancel(dto: GovernanceCaseCancelRequestDto, caseId: string) {
+  const body: GovernanceCaseCancelRequestDto = {
+    expectedCaseVersion: dto.expectedCaseVersion,
+    ...(dto.reason !== undefined && { reason: dto.reason }),
+  };
+  return this.http.post<GovernanceCaseDecisionResponseDto>(
+    GOVERNANCE_ENDPOINTS.CASE_CANCEL(caseId), body,
+  );
+}
+
+public caseResubmit(dto: GovernanceCaseResubmitRequestDto, caseId: string) {
+  const body: GovernanceCaseResubmitRequestDto = {
+    expectedCaseVersion: dto.expectedCaseVersion,
+    ...(dto.reason !== undefined && { reason: dto.reason }),
+  };
+  return this.http.post<GovernanceCaseDecisionResponseDto>(
+    GOVERNANCE_ENDPOINTS.CASE_RESUBMIT(caseId), body,
+  );
+}
