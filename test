@@ -1,262 +1,53 @@
-================================================================================
-shared/api/.../api-endpoints.ts — PATCH (GOVERNANCE_ENDPOINTS)
-================================================================================
+// ============================================================================
+// src/app/entities/governance/model/decision/governance-case-decision-options.ts
+// FULL FILE — RETURN support (apply when RETURN is enabled in the feature)
+// ============================================================================
 
-INCIDENTS: `${environment.GOVERNANCE}/incidents/query`,
-
-
-
-================================================================================
-entities/governance/api/queries/governance.queries.schema.ts — PATCH
-================================================================================
-
-import { createApiQueryResponseSchema } from '@shared/api';
-
-const GovernanceIncidentsDtoSchema = createApiQueryResponseSchema(
-  z.array(GovernanceIncidentSchema),
-);
-
-type GovernanceIncidentsDto = z.infer<typeof GovernanceIncidentsDtoSchema>;
-
-
-
-================================================================================
-entities/governance/api/queries/governance.queries.api.ts — PATCH (getIncidents)
-================================================================================
-
-// ApiQueryPayload, ApiQueryWhere and mergeQueryWhere already added in Governance migration.
-public getIncidents(
-  state: GovernanceIncidentState,
-  payload: ApiQueryPayload,
-) {
-  const body = mergeQueryWhere(payload, {
-    field: 'state',
-    op: 'EQ',
-    values: [state],
-  });
-
-  return this.http
-    .post<unknown>(GOVERNANCE_ENDPOINTS.INCIDENTS, body)
-    .pipe(map((response) => GovernanceIncidentsDtoSchema.parse(response)));
-}
-
-
-
-================================================================================
-widgets/governance/incidents/incidents.widget.ts — FULL FILE
-================================================================================
-
-import { Component, DestroyRef, inject, signal, TemplateRef, ViewChild } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-// ENTITIES
-import {
-  GovernanceIncident,
-  GovernanceQueriesApi,
-  type GovernanceIncidentsDto,
-  GovernanceIncidentState,
-  GovernanceRefreshEvent,
-} from '@entities/governance';
 // MODEL
-import { IncidentDialogService } from './model/incident-dialog.service';
-// CONFIGURATIONS
-import { createGovernanceIncidentGridConfig } from './configuration/incidents-grid.config';
-// UI
-import { createQueryDatabaseSource } from '@shared/table';
-// EXTERNAL LIBS
-import { AgGridAngular } from 'ag-grid-angular';
-import { GridReadyEvent, GridApi } from 'ag-grid-community';
-// ICG
-import { MtToastTemplateContext } from '@citi-icg-172888/ng-icgds/toasts';
+import type { GovernanceDecisionOptions } from './governance-decision.model';
 
-@Component({
-  selector: 'app-incidents-widget',
-  host: { binding: 'governance' },
-  imports: [AgGridAngular],
-  providers: [IncidentDialogService],
-  templateUrl: './ui/incidents.widget.html',
-  styleUrl: './ui/styles/incidents.widget.css',
-})
-export class IncidentsWidget {
-  private readonly governanceQueriesApi = inject(GovernanceQueriesApi);
-  private readonly governanceRefreshEvent = inject(GovernanceRefreshEvent);
-  private readonly incidentDialogService = inject(IncidentDialogService);
+type GovernanceCaseDecisionOptions = GovernanceDecisionOptions<GovernanceDecisionKind>;
 
-  private readonly incidentStateScope = signal<GovernanceIncidentState>('OPEN');
-  private readonly destroyRef = inject(DestroyRef);
-  private readonly gridApi = signal<GridApi<GovernanceIncident> | null>(null);
+type GovernanceDecisionKind = 'APPROVE' | 'REJECT' | 'RETURN' | 'WITHDRAW';
 
-  readonly agGridConfig = createGovernanceIncidentGridConfig((state) => {
-    if (this.incidentStateScope() === state) return;
-
-    this.incidentStateScope.set(state);
-    this.refreshGrid();
-  });
-
-  constructor() {
-    this.governanceRefreshEvent.refreshCase$
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.refreshGrid());
-  }
-
-  @ViewChild('toastTmpl', { static: true })
-  private toastRef!: TemplateRef<MtToastTemplateContext>;
-
-  protected onGridReady(params: GridReadyEvent<GovernanceIncident>): void {
-    this.gridApi.set(params.api);
-    this.incidentDialogService.setToastRef(this.toastRef);
-
-    params.api.setGridOption(
-      'serverSideDatasource',
-      createQueryDatabaseSource<GovernanceIncident, GovernanceIncidentsDto>(
-        (payload) => this.governanceQueriesApi.getIncidents(
-          this.incidentStateScope(),
-          payload,
-        ),
-        (err: unknown): void => {
-          this.incidentDialogService.showLoadDataErrorToast(err);
-        },
-      ),
-    );
-  }
-
-  private refreshGrid(): void {
-    const api = this.gridApi();
-    if (!api) return;
-
-    api.paginationGoToFirstPage();
-    api.refreshServerSide({ purge: true });
-  }
-}
-
-
-
-================================================================================
-widgets/governance/incidents/configuration/incidents-grid.config.ts — FULL FILE
-================================================================================
-
-import type { ColDef, GridOptions, RowModelType, Toolbar } from 'ag-grid-community';
-// ENTITIES
-import type { GovernanceIncident } from '@entities/governance';
-// GLOBAL CONFIGURATIONS
-import {
-  defaultCacheBlockSize,
-  defaultGridOptions,
-  defaultPaginationPageSize,
-  defaultPaginationPageSizeSelector,
-  defaultServerSideColDef,
-  defaultSideBar,
-} from '@shared/ui/ag-grid/ag-grid-table.config';
-// UI
-import type {
-  onIncidentStateChange,
-  SelectIncidentStateParams,
-} from '../ui/select-incident-state/model/select-incident-state.model';
-import { SelectIncidentStateComponent } from '../ui/select-incident-state/select-incident-state.component';
-import { IncidentDetailsComponent } from '../ui/incident-details/incident-details.component';
-// TABLE
-import { formatDateTimeValue } from '@shared/table';
-
-const colDefs: ColDef<GovernanceIncident>[] = [
-  {
-    headerName: 'Przyczyna',
-    field: 'reasonRef',
-    flex: 1,
-    minWidth: 200,
-    cellRenderer: 'agGroupCellRenderer',
-    sortable: false,
-    filter: 'agTextColumnFilter',
+const GOVERNANCE_CASE_DECISION_OPTIONS: Record<
+  GovernanceDecisionKind,
+  GovernanceCaseDecisionOptions
+> = {
+  APPROVE: {
+    value: 'APPROVE',
+    label: 'Zatwierdź',
+    requireReason: false,
   },
-  {
-    headerName: 'Data utworzenia',
-    field: 'createdAt',
-    flex: 1,
-    minWidth: 200,
-    valueFormatter: formatDateTimeValue,
-    valueGetter: ({ data }) => data?.createdAt ?? '-',
-    sortable: true,
-    filter: false,
+  REJECT: {
+    value: 'REJECT',
+    label: 'Odrzuć',
+    requireReason: false,
   },
-  {
-    headerName: 'Data rozwiązania',
-    field: 'resolvedAt',
-    flex: 1,
-    minWidth: 200,
-    valueFormatter: formatDateTimeValue,
-    valueGetter: ({ data }) => data?.resolvedAt ?? '-',
-    sortable: true,
-    filter: false,
+  RETURN: {
+    value: 'RETURN',
+    label: 'Zwróć do poprawy',
+    requireReason: true,
   },
-  {
-    headerName: 'Status',
-    field: 'state',
-    flex: 1,
-    minWidth: 200,
-    sortable: true,
-    filter: false,
-    cellClassRules: {
-      'in-review-case-cell': ({ data }) => data?.state === 'OPEN',
-      'closed-case-cell': ({ data }) => data?.state !== 'OPEN',
-    },
+  WITHDRAW: {
+    value: 'WITHDRAW',
+    label: 'Wycofaj',
+    requireReason: false,
   },
-];
-
-const gridOptions: GridOptions<GovernanceIncident> = {
-  ...defaultGridOptions,
-  domLayout: 'normal',
-  masterDetail: true,
-  detailRowAutoHeight: true,
-  detailCellRenderer: IncidentDetailsComponent,
-  getRowId: (params) => `${params.data.incidentId}`,
-  enableAdvancedFilter: false,
 };
 
-const createGovernanceIncidentGridConfig = (
-  onIncidentStateChange: onIncidentStateChange,
-) => {
-  const defaultToolbar: Toolbar = {
-    items: [
-      {
-        key: 'case-scope',
-        toolbarItem: SelectIncidentStateComponent,
-        alignment: 'right',
-        toolbarItemParams: { onIncidentStateChange } as SelectIncidentStateParams,
-      },
-    ],
-  };
-
-  return {
-    colDefs,
-    defaultColDef: defaultServerSideColDef,
-    sideBar: defaultSideBar,
-    gridOptions,
-    pagination: true,
-    paginationPageSize: defaultPaginationPageSize,
-    cacheBlockSize: Math.min(defaultCacheBlockSize, 200),
-    paginationPageSizeSelector: defaultPaginationPageSizeSelector,
-    toolbar: defaultToolbar,
-    rowModelType: 'serverSide' as RowModelType,
-  };
-};
-
-export { createGovernanceIncidentGridConfig };
+export type { GovernanceDecisionKind };
+export { GOVERNANCE_CASE_DECISION_OPTIONS };
 
 
 
-================================================================================
-widgets/governance/incidents/ui/incidents.widget.html — PATCH (ag-grid-angular bindings)
-================================================================================
 
-[pagination]="agGridConfig.pagination"
-[paginationPageSize]="agGridConfig.paginationPageSize"
-[cacheBlockSize]="agGridConfig.cacheBlockSize"
-[paginationPageSizeSelector]="agGridConfig.paginationPageSizeSelector"
+// ============================================================================
+// src/app/entities/governance/model/lib/get-governance-kind.ts
+// FULL FILE — only if the previous switch correction has not been applied
+// ============================================================================
 
-
-
-================================================================================
-entities/governance/model/lib/get-governance-kind.ts — FULL FILE
-================================================================================
-
+// MODEL
 import { INTENT_KIND } from '../governance.model';
 
 type GovernanceIntentKindType =
@@ -273,17 +64,22 @@ const getGovernanceKind = (intentKind: string): GovernanceIntentKindType => {
     case INTENT_KIND.ROW_EDIT_CREATE:
     case INTENT_KIND.ROW_EDIT_DELETE:
       return 'ROW_EDIT';
+
     case INTENT_KIND.ABAC_SET_ENTITY_ATTRIBUTE:
     case INTENT_KIND.ABAC_CLEAR_ENTITY_ATTRIBUTE:
       return 'ATTRIBUTE';
+
     case INTENT_KIND.ABAC_ISSUE_GRANT:
     case INTENT_KIND.ABAC_REVOKE_GRANT:
     case INTENT_KIND.ABAC_CORRECT_GRANT:
       return 'GRANT';
+
     case INTENT_KIND.ABAC_CREATE_ROLE:
       return 'ROLE';
+
     case INTENT_KIND.ABAC_MAP_GROUP:
       return 'GROUP';
+
     default:
       return 'UNKNOWN_TYPE';
   }
