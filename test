@@ -1,183 +1,409 @@
+ag-grid-request.mapper.ts
 
-GET_GROUPS: `${environment.API_ABAC_BASE_URL}/groups/query`,
+// EXTERNAL LIBS
+import type {
+  AdvancedFilterModel,
+  FilterModel,
+  IServerSideGetRowsParams,
+} from 'ag-grid-enterprise';
 
-GROUP_ROLE_MAPPING: `${environment.API_ABAC_BASE_URL}/groups-roles/query`,
-
-
-
-
-
-
-api.model.ts
-
-type ApiQueryMode = 'BROWSE' | 'WALK';
-
-type ApiQuerySortDirection = 'ASC' | 'DESC';
-
-type ApiQueryValue = string | number | boolean;
-
-type ApiQueryFilterOperator =
-  | 'EQ'
-  | 'NE'
-  | 'LT'
-  | 'LE'
-  | 'GT'
-  | 'GE'
-  | 'IN'
-  | 'BETWEEN'
-  | 'PREFIX'
-  | 'SUFFIX'
-  | 'CONTAINS'
-  | 'NOT_CONTAINS'
-  | 'IS_NULL'
-  | 'IS_NOT_NULL';
-
-interface ApiQuerySort {
-  field: string;
-  dir: ApiQuerySortDirection;
-}
-
-interface ApiQueryFilter {
-  field: string;
-  op: ApiQueryFilterOperator;
-  values?: ApiQueryValue[];
-  ignoreCase?: boolean;
-  includeNulls?: boolean;
-  param?: string;
-}
-
-type ApiQueryWhere =
-  | ApiQueryFilter
-  | { and: ApiQueryWhere[] }
-  | { or: ApiQueryWhere[] };
-
-interface ApiQuerySearch {
-  text: string;
-  op: 'PREFIX' | 'CONTAINS';
-  fields?: string[];
-}
-
-interface ApiQueryPayload {
-  mode?: ApiQueryMode;
-  startRow?: number;
-  limit?: number;
-  after?: string;
-  count?: boolean;
-  sort?: ApiQuerySort[];
-  where?: ApiQueryWhere;
-  search?: ApiQuerySearch;
-}
-
-interface ApiQueryCount {
-  value: number;
-  capped: boolean;
-}
-
-interface ApiQueryPage {
-  hasMore: boolean;
-  size: number;
-  startRow?: number;
-  nextCursor?: string;
-  count?: ApiQueryCount;
-}
-
-interface ApiQueryResponse<T> {
-  data: T;
-  page: ApiQueryPage;
-  meta: {
-    generatedAt: string;
-  };
-}
-
-export type {
-  ApiQueryMode,
-  ApiQuerySortDirection,
-  ApiQueryValue,
+// API
+import type {
+  ApiQueryPayload,
+  ApiQuerySort,
+  ApiQueryWhere,
+  ApiQueryFilter,
   ApiQueryFilterOperator,
-  ApiQuerySort,
-  ApiQueryFilter,
-  ApiQueryWhere,
-  ApiQuerySearch,
-  ApiQueryPayload,
-  ApiQueryCount,
-  ApiQueryPage,
-  ApiQueryResponse,
+  ApiQueryValue,
+} from '@shared/api';
+
+
+const FILTER_OPERATORS: Readonly<
+  Partial<Record<string, ApiQueryFilterOperator>>
+> = {
+  equals: 'EQ',
+  notEqual: 'NE',
+  lessThan: 'LT',
+  lessThanOrEqual: 'LE',
+  greaterThan: 'GT',
+  greaterThanOrEqual: 'GE',
+  contains: 'CONTAINS',
+  notContains: 'NOT_CONTAINS',
+  startsWith: 'PREFIX',
+  endsWith: 'SUFFIX',
+  blank: 'IS_NULL',
+  notBlank: 'IS_NOT_NULL',
 };
 
 
+interface GridQueryFilter {
+  filterType: string;
+  type?: string;
+  colId?: string;
 
+  filter?: unknown;
+  filterTo?: unknown;
 
+  dateFrom?: string | null;
+  dateTo?: string | null;
 
+  values?: unknown[];
 
-
-
-
-
-
-
-api.schema.ts
-
-const ApiQueryCountSchema = z.object({
-  value: z.number().int().nonnegative(),
-  capped: z.boolean(),
-});
-
-const ApiQueryPageSchema = z.object({
-  hasMore: z.boolean(),
-  size: z.number().int().nonnegative(),
-  startRow: z.number().int().nonnegative().optional(),
-  nextCursor: z.string().optional(),
-  count: ApiQueryCountSchema.optional(),
-});
-
-const createApiQueryResponseSchema = <T extends z.ZodTypeAny>(
-  dataSchema: T,
-) =>
-  z.object({
-    data: dataSchema,
-    page: ApiQueryPageSchema,
-    meta: z.object({
-      generatedAt: z.string(),
-    }),
-  });
-
-
-export {
-  createApiDataWithPaginationResponseSchema,
-  createApiResponseSchema,
-  createApiDataWithScrollPaginationResponseSchema,
-  createApiQueryResponseSchema,
-  ApiQueryPageSchema,
-  ApiQueryCountSchema,
-};
-
-
-
-
-
-
-interface ApiQueryResponse<T> extends ApiResponse<T> {
-  page: ApiQueryPage;
+  operator?: 'AND' | 'OR';
+  conditions?: GridQueryFilter[];
 }
 
 
 
-shared/api/index.ts
+const mapGridPaginationToQuery = (
+  params: IServerSideGetRowsParams,
+): { startRow: number; limit: number } => {
+  const { startRow, endRow } = params.request;
 
-export type {
-  ApiQueryPayload,
-  ApiQueryResponse,
-  ApiQueryPage,
-  ApiQueryCount,
-  ApiQueryWhere,
-  ApiQueryFilter,
-  ApiQuerySort,
-  ApiQuerySearch,
-} from './model/api.model';
+  if (
+    startRow === undefined ||
+    endRow === undefined ||
+    startRow < 0 ||
+    endRow <= startRow
+  ) {
+    throw new Error('Invalid AG Grid row range');
+  }
+
+  return {
+    startRow,
+    limit: endRow - startRow,
+  };
+};
+
+
+const mapGridSortToQuery = (
+  params: IServerSideGetRowsParams,
+): ApiQuerySort[] => {
+  return params.request.sortModel.map(
+    ({ colId, sort }) => ({
+      field: colId,
+      dir: sort === 'asc' ? 'ASC' : 'DESC',
+    }),
+  );
+};
+
+
+
+
+const combineQueryConditions = (
+  conditions: ApiQueryWhere[],
+  operator: 'AND' | 'OR' = 'AND',
+): ApiQueryWhere | undefined => {
+  if (conditions.length === 0) {
+    return undefined;
+  }
+
+  if (conditions.length === 1) {
+    return conditions[0];
+  }
+
+  return operator === 'OR'
+    ? { or: conditions }
+    : { and: conditions };
+};
+
+
+
+
+
+const mapGridFilterValue = (
+  value: unknown,
+  filterType: string,
+): ApiQueryValue => {
+  switch (filterType) {
+    case 'text': {
+      if (typeof value !== 'string') {
+        throw new Error('Invalid text filter value');
+      }
+
+      return value;
+    }
+
+    case 'number': {
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value)
+      ) {
+        throw new Error('Invalid number filter value');
+      }
+
+      return value;
+    }
+
+    case 'date':
+    case 'dateString': {
+      if (typeof value !== 'string') {
+        throw new Error('Invalid date filter value');
+      }
+
+      const match = value.match(
+        /^(\d{4}-\d{2}-\d{2})(?:[ T]00:00:00)?$/,
+      );
+
+      if (!match) {
+        throw new Error('Invalid date filter format');
+      }
+
+      return match[1];
+    }
+
+    case 'boolean': {
+      if (typeof value !== 'boolean') {
+        throw new Error('Invalid boolean filter value');
+      }
+
+      return value;
+    }
+
+    default:
+      throw new Error(
+        `Unsupported filter type: ${filterType}`,
+      );
+  }
+};
+
+
+
+
+
+const mapGridFilterToQuery = (
+  field: string,
+  model: GridQueryFilter,
+): ApiQueryWhere => {
+  const { filterType, type } = model;
+
+  // Combined column filters and Advanced Filter joins
+  if (model.conditions?.length) {
+    const operator = model.operator ?? type;
+
+    if (operator !== 'AND' && operator !== 'OR') {
+      throw new Error('Unsupported filter join operator');
+    }
+
+    const conditions = model.conditions.map(
+      (condition) =>
+        mapGridFilterToQuery(
+          condition.colId ?? field,
+          condition,
+        ),
+    );
+
+    return operator === 'OR'
+      ? { or: conditions }
+      : { and: conditions };
+  }
+
+  // Set Filter
+  if (filterType === 'set') {
+    const values: ApiQueryValue[] = [];
+    let includeNulls = false;
+
+    for (const value of model.values ?? []) {
+      if (value === null) {
+        includeNulls = true;
+        continue;
+      }
+
+      if (
+        typeof value !== 'string' &&
+        typeof value !== 'boolean' &&
+        !(
+          typeof value === 'number' &&
+          Number.isFinite(value)
+        )
+      ) {
+        throw new Error('Invalid set filter value');
+      }
+
+      values.push(value);
+    }
+
+    if (values.length === 0) {
+      if (includeNulls) {
+        return {
+          field,
+          op: 'IS_NULL',
+        };
+      }
+
+      throw new Error('Empty set filter is unsupported');
+    }
+
+    return {
+      field,
+      op: 'IN',
+      values,
+      ...(includeNulls && { includeNulls: true }),
+    };
+  }
+
+  // Boolean Advanced Filter
+  if (
+    filterType === 'boolean' &&
+    (type === 'true' || type === 'false')
+  ) {
+    return {
+      field,
+      op: 'EQ',
+      values: [type === 'true'],
+    };
+  }
+
+  if (!type) {
+    throw new Error(`Missing filter operator: ${field}`);
+  }
+
+  const isDate =
+    filterType === 'date' ||
+    filterType === 'dateString';
+
+  // Number and date ranges
+  if (type === 'inRange') {
+    const from = mapGridFilterValue(
+      isDate ? model.dateFrom : model.filter,
+      filterType,
+    );
+
+    const to = mapGridFilterValue(
+      isDate ? model.dateTo : model.filterTo,
+      filterType,
+    );
+
+    return {
+      and: [
+        {
+          field,
+          op: 'GT',
+          values: [from],
+        },
+        {
+          field,
+          op: 'LT',
+          values: [to],
+        },
+      ],
+    };
+  }
+
+  const op = FILTER_OPERATORS[type];
+
+  if (!op) {
+    throw new Error(
+      `Unsupported filter operator: ${type}`,
+    );
+  }
+
+  // Null checks
+  if (op === 'IS_NULL' || op === 'IS_NOT_NULL') {
+    return {
+      field,
+      op,
+    };
+  }
+
+  const value = mapGridFilterValue(
+    isDate
+      ? model.dateFrom ?? model.filter
+      : model.filter,
+    filterType,
+  );
+
+  const filter: ApiQueryFilter = {
+    field,
+    op,
+    values: [value],
+    ...(filterType === 'text' && {
+      ignoreCase: true,
+    }),
+  };
+
+  return filter;
+};
+
+
+
+const mapGridFiltersToQuery = (
+  filterModel:
+    | FilterModel
+    | AdvancedFilterModel
+    | null,
+): ApiQueryWhere | undefined => {
+  if (
+    !filterModel ||
+    Object.keys(filterModel).length === 0
+  ) {
+    return undefined;
+  }
+
+  // Advanced Filter
+  if (
+    'filterType' in filterModel &&
+    typeof filterModel.filterType === 'string'
+  ) {
+    const model = filterModel as GridQueryFilter;
+
+    return mapGridFilterToQuery(
+      model.colId ?? '',
+      model,
+    );
+  }
+
+  // Standard column filters
+  const conditions = Object.entries(filterModel).map(
+    ([field, model]) =>
+      mapGridFilterToQuery(
+        field,
+        model as GridQueryFilter,
+      ),
+  );
+
+  return combineQueryConditions(conditions);
+};
+
+
+
+
+
+const mapGridToQueryPayload = (
+  params: IServerSideGetRowsParams,
+): ApiQueryPayload => {
+  const { startRow, limit } =
+    mapGridPaginationToQuery(params);
+
+  const sort = mapGridSortToQuery(params);
+
+  const where = mapGridFiltersToQuery(
+    params.request.filterModel,
+  );
+
+  return {
+    mode: 'BROWSE',
+    startRow,
+    limit,
+    count: true,
+    ...(sort.length > 0 && { sort }),
+    ...(where && { where }),
+  };
+};
+
+
+
+
 
 export {
-  createApiQueryResponseSchema,
-} from './model/api.schema';
+  // Legacy API
+  mapGridPaginationToServerPagination,
+  mapSortOptionsToServerPagination,
+  mapFiltersToServerPagination,
+
+  // Query API
+  mapGridToQueryPayload,
+};
 
 
 
@@ -188,17 +414,6 @@ export {
 
 
 
-group.dto.schema.ts
-
-import { createApiQueryResponseSchema } from '@shared/api';
-
-const GroupsDtoSchema = createApiQueryResponseSchema(
-  z.array(GroupDtoSchema),
-);
-
-const GroupRoleMappingDtoSchema = createApiQueryResponseSchema(
-  z.array(GroupRoleDtoSchema),
-);
 
 
 
@@ -207,7 +422,92 @@ const GroupRoleMappingDtoSchema = createApiQueryResponseSchema(
 
 
 
-group.queries.api.ts
+
+
+
+create-database-source.ts
+
+
+import { defer } from 'rxjs';
+
+// API
+import type {
+  ApiQueryPayload,
+  ApiQueryResponse,
+} from '@shared/api';
+
+// AG GRID
+import {
+  mapGridToQueryPayload,
+} from '@shared/ui/ag-grid/ag-grid-request.mapper';
+
+
+const createQueryDatabaseSource = <
+  T,
+  TResponse extends ApiQueryResponse<T[]>,
+>(
+  fetchData: (
+    payload: ApiQueryPayload,
+  ) => Observable<TResponse>,
+  onError: (error: unknown) => void,
+): IServerSideDatasource<T> => {
+  return {
+    getRows(
+      params: IServerSideGetRowsParams<T>,
+    ): void {
+      defer(() => {
+        const payload =
+          mapGridToQueryPayload(params);
+
+        return fetchData(payload);
+      }).subscribe({
+        next: (response: TResponse) => {
+          const { data, page } = response;
+
+          const rowCount =
+            page.count && !page.count.capped
+              ? page.count.value
+              : !page.hasMore
+                ? (page.startRow ??
+                    params.request.startRow ??
+                    0) + page.size
+                : undefined;
+
+          params.success({
+            rowData: data,
+            rowCount,
+          });
+        },
+
+        error: (error: unknown): void => {
+          onError(error);
+          params.fail();
+        },
+      });
+    },
+  };
+};
+
+
+
+
+export {
+  createDatabaseSource,
+  createTemporaryDatabaseSource,
+  createQueryDatabaseSource,
+};
+
+
+
+
+
+
+
+
+
+
+
+grant.queries.api.ts
 
 import { inject, Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
@@ -215,9 +515,8 @@ import { map } from 'rxjs';
 
 // DTO
 import {
-  GroupsDtoSchema,
-  GroupRoleMappingDtoSchema,
-} from './group.dto.schema';
+  GrantsQueryDtoSchema,
+} from './grant.queries.dto.schema';
 
 // API
 import {
@@ -226,26 +525,20 @@ import {
 } from '@shared/api';
 
 @Injectable()
-export class GroupQueriesApi {
+export class GrantQueriesApi {
   private readonly http = inject(HttpClient);
 
-  public getGroups(payload: ApiQueryPayload = {}) {
-    return this.http
-      .post<unknown>(ABAC_ENDPOINTS.GET_GROUPS, payload)
-      .pipe(
-        map((response) => GroupsDtoSchema.parse(response)),
-      );
-  }
-
-  public getGroupRoleMapping(payload: ApiQueryPayload = {}) {
+  public getGrants(
+    payload: ApiQueryPayload = {},
+  ) {
     return this.http
       .post<unknown>(
-        ABAC_ENDPOINTS.GROUP_ROLE_MAPPING,
+        ABAC_ENDPOINTS.GET_GRANTS,
         payload,
       )
       .pipe(
         map((response) =>
-          GroupRoleMappingDtoSchema.parse(response),
+          GrantsQueryDtoSchema.parse(response),
         ),
       );
   }
@@ -253,7 +546,20 @@ export class GroupQueriesApi {
 
 
 
+api-endpoints.ts
+GET_GRANTS:
+  `${environment.API_ABAC_BASE_URL}/grants/query`,
 
 
 
 
+
+
+
+grants-management.widget.ts
+
+createQueryDatabaseSource(
+  (payload) =>
+    this.grantQueriesApi.getGrants(payload),
+  onError,
+);
