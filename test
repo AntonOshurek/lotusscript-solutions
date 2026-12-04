@@ -1,1 +1,259 @@
 
+GET_GROUPS: `${environment.API_ABAC_BASE_URL}/groups/query`,
+
+GROUP_ROLE_MAPPING: `${environment.API_ABAC_BASE_URL}/groups-roles/query`,
+
+
+
+
+
+
+api.model.ts
+
+type ApiQueryMode = 'BROWSE' | 'WALK';
+
+type ApiQuerySortDirection = 'ASC' | 'DESC';
+
+type ApiQueryValue = string | number | boolean;
+
+type ApiQueryFilterOperator =
+  | 'EQ'
+  | 'NE'
+  | 'LT'
+  | 'LE'
+  | 'GT'
+  | 'GE'
+  | 'IN'
+  | 'BETWEEN'
+  | 'PREFIX'
+  | 'SUFFIX'
+  | 'CONTAINS'
+  | 'NOT_CONTAINS'
+  | 'IS_NULL'
+  | 'IS_NOT_NULL';
+
+interface ApiQuerySort {
+  field: string;
+  dir: ApiQuerySortDirection;
+}
+
+interface ApiQueryFilter {
+  field: string;
+  op: ApiQueryFilterOperator;
+  values?: ApiQueryValue[];
+  ignoreCase?: boolean;
+  includeNulls?: boolean;
+  param?: string;
+}
+
+type ApiQueryWhere =
+  | ApiQueryFilter
+  | { and: ApiQueryWhere[] }
+  | { or: ApiQueryWhere[] };
+
+interface ApiQuerySearch {
+  text: string;
+  op: 'PREFIX' | 'CONTAINS';
+  fields?: string[];
+}
+
+interface ApiQueryPayload {
+  mode?: ApiQueryMode;
+  startRow?: number;
+  limit?: number;
+  after?: string;
+  count?: boolean;
+  sort?: ApiQuerySort[];
+  where?: ApiQueryWhere;
+  search?: ApiQuerySearch;
+}
+
+interface ApiQueryCount {
+  value: number;
+  capped: boolean;
+}
+
+interface ApiQueryPage {
+  hasMore: boolean;
+  size: number;
+  startRow?: number;
+  nextCursor?: string;
+  count?: ApiQueryCount;
+}
+
+interface ApiQueryResponse<T> {
+  data: T;
+  page: ApiQueryPage;
+  meta: {
+    generatedAt: string;
+  };
+}
+
+export type {
+  ApiQueryMode,
+  ApiQuerySortDirection,
+  ApiQueryValue,
+  ApiQueryFilterOperator,
+  ApiQuerySort,
+  ApiQueryFilter,
+  ApiQueryWhere,
+  ApiQuerySearch,
+  ApiQueryPayload,
+  ApiQueryCount,
+  ApiQueryPage,
+  ApiQueryResponse,
+};
+
+
+
+
+
+
+
+
+
+
+
+
+api.schema.ts
+
+const ApiQueryCountSchema = z.object({
+  value: z.number().int().nonnegative(),
+  capped: z.boolean(),
+});
+
+const ApiQueryPageSchema = z.object({
+  hasMore: z.boolean(),
+  size: z.number().int().nonnegative(),
+  startRow: z.number().int().nonnegative().optional(),
+  nextCursor: z.string().optional(),
+  count: ApiQueryCountSchema.optional(),
+});
+
+const createApiQueryResponseSchema = <T extends z.ZodTypeAny>(
+  dataSchema: T,
+) =>
+  z.object({
+    data: dataSchema,
+    page: ApiQueryPageSchema,
+    meta: z.object({
+      generatedAt: z.string(),
+    }),
+  });
+
+
+export {
+  createApiDataWithPaginationResponseSchema,
+  createApiResponseSchema,
+  createApiDataWithScrollPaginationResponseSchema,
+  createApiQueryResponseSchema,
+  ApiQueryPageSchema,
+  ApiQueryCountSchema,
+};
+
+
+
+
+
+
+interface ApiQueryResponse<T> extends ApiResponse<T> {
+  page: ApiQueryPage;
+}
+
+
+
+shared/api/index.ts
+
+export type {
+  ApiQueryPayload,
+  ApiQueryResponse,
+  ApiQueryPage,
+  ApiQueryCount,
+  ApiQueryWhere,
+  ApiQueryFilter,
+  ApiQuerySort,
+  ApiQuerySearch,
+} from './model/api.model';
+
+export {
+  createApiQueryResponseSchema,
+} from './model/api.schema';
+
+
+
+
+
+
+
+
+
+
+group.dto.schema.ts
+
+import { createApiQueryResponseSchema } from '@shared/api';
+
+const GroupsDtoSchema = createApiQueryResponseSchema(
+  z.array(GroupDtoSchema),
+);
+
+const GroupRoleMappingDtoSchema = createApiQueryResponseSchema(
+  z.array(GroupRoleDtoSchema),
+);
+
+
+
+
+
+
+
+
+group.queries.api.ts
+
+import { inject, Injectable } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { map } from 'rxjs';
+
+// DTO
+import {
+  GroupsDtoSchema,
+  GroupRoleMappingDtoSchema,
+} from './group.dto.schema';
+
+// API
+import {
+  ABAC_ENDPOINTS,
+  type ApiQueryPayload,
+} from '@shared/api';
+
+@Injectable()
+export class GroupQueriesApi {
+  private readonly http = inject(HttpClient);
+
+  public getGroups(payload: ApiQueryPayload = {}) {
+    return this.http
+      .post<unknown>(ABAC_ENDPOINTS.GET_GROUPS, payload)
+      .pipe(
+        map((response) => GroupsDtoSchema.parse(response)),
+      );
+  }
+
+  public getGroupRoleMapping(payload: ApiQueryPayload = {}) {
+    return this.http
+      .post<unknown>(
+        ABAC_ENDPOINTS.GROUP_ROLE_MAPPING,
+        payload,
+      )
+      .pipe(
+        map((response) =>
+          GroupRoleMappingDtoSchema.parse(response),
+        ),
+      );
+  }
+}
+
+
+
+
+
+
+
