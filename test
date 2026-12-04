@@ -1,97 +1,466 @@
-const createQueryDatabaseSource = <
-  T,
-  TResponse extends ApiQueryResponse<T[]>,
->(
-  fetchData: (
-    payload: ApiQueryPayload,
-  ) => Observable<TResponse>,
-  onError: (error: unknown) => void,
-  getSearchQuery?: () => string,
-): IServerSideDatasource<T> => {
+AML DB — GOVERNANCE REST API MIGRATION
+Angular 21 / FSD / AG Grid SSRM
+
+Порядок применения: 1–8. Разделы с пометкой PATCH — заменить только указанный фрагмент, остальные части файла сохранить. Пути относительно src/app. Используются уже добавленные ApiQueryPayload, ApiQueryWhere, createApiQueryResponseSchema и createQueryDatabaseSource.
+
+
+
+================================================================================
+01. shared/api/.../api-endpoints.ts — PATCH
+================================================================================
+
+В существующем GOVERNANCE_ENDPOINTS заменить только CASES и INCIDENTS:
+
+  CASES: `${environment.GOVERNANCE}/cases/query`,
+  INCIDENTS: `${environment.GOVERNANCE}/incidents/query`,
+
+Остальные endpoints (detail GET, decision, cancel, resubmit, retry, abandon) оставить.
+
+
+
+================================================================================
+02. entities/governance/model/governance.model.ts — PATCH
+================================================================================
+
+Заменить INTENT_KIND целиком:
+
+const INTENT_KIND = {
+  ROW_EDIT: 'rowedit-edit',
+  ROW_EDIT_CREATE: 'rowedit-create',
+  ROW_EDIT_DELETE: 'rowedit-delete',
+  ABAC_CREATE_ROLE: 'abac-create-role',
+  ABAC_MAP_GROUP: 'abac-map-group',
+  ABAC_ISSUE_GRANT: 'abac-issue-grant',
+  ABAC_REVOKE_GRANT: 'abac-revoke-grant',
+  ABAC_CORRECT_GRANT: 'abac-correct-grant',
+  ABAC_SET_ENTITY_ATTRIBUTE: 'abac-set-entity-attribute',
+  ABAC_CLEAR_ENTITY_ATTRIBUTE: 'abac-clear-entity-attribute',
+} as const;
+
+GovernanceCaseScope, GovernanceCaseStatus, GovernanceCaseSchema и exports сохранить. Проверить прямые сравнения с 'rowedit' в проекте. Не заменять механически family='rowedit' в resolution/simulate: это другой контракт.
+
+
+
+================================================================================
+03. entities/governance/api/queries/governance.queries.schema.ts — FULL FILE
+================================================================================
+
+import { z } from 'zod';
+// MODEL
+import { GovernanceCaseSchema } from '../../model/governance.model';
+import { GovernanceIncidentSchema } from '../../model/governance-incident.model';
+// API
+import {
+  createApiQueryResponseSchema,
+  createApiResponseSchema,
+  createApiDataWithScrollPaginationResponseSchema,
+} from '@shared/api';
+
+const GovernanceCasesQueryDtoSchema = createApiQueryResponseSchema(
+  z.array(GovernanceCaseSchema),
+);
+
+const GovernanceCaseQueryDtoSchema = createApiResponseSchema(
+  GovernanceCaseSchema,
+);
+
+type GovernanceCasesQueryDto = z.infer<typeof GovernanceCasesQueryDtoSchema>;
+
+const GovernanceIncidentsDtoSchema = createApiQueryResponseSchema(
+  z.array(GovernanceIncidentSchema),
+);
+
+type GovernanceIncidentsDto = z.infer<typeof GovernanceIncidentsDtoSchema>;
+
+const GovernanceIncidentDtoSchema =
+  createApiDataWithScrollPaginationResponseSchema(GovernanceIncidentSchema);
+
+export type { GovernanceCasesQueryDto, GovernanceIncidentsDto };
+export {
+  GovernanceCasesQueryDtoSchema,
+  GovernanceCaseQueryDtoSchema,
+  GovernanceIncidentsDtoSchema,
+  GovernanceIncidentDtoSchema,
+};
+
+Примечание: необычная существующая схема detail-инцидента сохранена, поскольку фактический ответ GET /incidents/{id} не представлен. Если Swagger подтверждает обычный data/meta envelope без page, заменить её на createApiResponseSchema(GovernanceIncidentSchema).
+
+
+
+================================================================================
+04. entities/governance/api/queries/governance.queries.api.ts — FULL FILE
+================================================================================
+
+import { Injectable, inject } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { map } from 'rxjs';
+// DTO
+import {
+  GovernanceCaseQueryDtoSchema,
+  GovernanceCasesQueryDtoSchema,
+  GovernanceIncidentDtoSchema,
+  GovernanceIncidentsDtoSchema,
+} from './governance.queries.schema';
+// MODEL
+import type {
+  GovernanceCaseScope,
+  GovernanceCaseStatus,
+} from '../../model/governance.model';
+import type { GovernanceIncidentState } from '../../model/governance-incident.model';
+// API
+import {
+  GOVERNANCE_ENDPOINTS,
+  type ApiQueryPayload,
+  type ApiQueryWhere,
+} from '@shared/api';
+
+const mergeQueryWhere = (
+  payload: ApiQueryPayload,
+  where: ApiQueryWhere | undefined,
+): ApiQueryPayload => {
+  if (!where) return payload;
+
   return {
-    getRows(params: IServerSideGetRowsParams<T>): void {
-      defer(() => {
-        const payload = mapGridToQueryPayload(params);
-        const searchQuery = getSearchQuery?.().trim();
-
-        return fetchData({
-          ...payload,
-          ...(searchQuery && {
-            search: {
-              text: searchQuery,
-              op: 'PREFIX',
-            },
-          }),
-        });
-      }).subscribe({
-        next: (response: TResponse) => {
-          const { data, page } = response;
-
-          const rowCount =
-            page.count && !page.count.capped
-              ? page.count.value
-              : !page.hasMore
-                ? (page.startRow ?? params.request.startRow ?? 0)
-                    + page.size
-                : undefined;
-
-          params.success({
-            rowData: data,
-            rowCount,
-          });
-        },
-        error: (error: unknown): void => {
-          onError(error);
-          params.fail();
-        },
-      });
-    },
+    ...payload,
+    where: payload.where ? { and: [payload.where, where] } : where,
   };
 };
 
+const mapCaseStatusToWhere = (
+  status: GovernanceCaseStatus,
+): ApiQueryWhere | undefined => {
+  switch (status) {
+    case 'IN_FLIGHT':
+      return { field: 'phase', op: 'NE', values: ['CLOSED'] };
+    case 'COMPLETED':
+      return { field: 'phase', op: 'EQ', values: ['CLOSED'] };
+    case 'ALL':
+      return undefined;
+  }
+};
 
+@Injectable()
+export class GovernanceQueriesApi {
+  private readonly http = inject(HttpClient);
 
+  public getCases(
+    scope: GovernanceCaseScope,
+    status: GovernanceCaseStatus,
+    payload: ApiQueryPayload,
+  ) {
+    const body = mergeQueryWhere(payload, mapCaseStatusToWhere(status));
 
+    return this.http
+      .post<unknown>(GOVERNANCE_ENDPOINTS.CASES, body, {
+        params: { scope },
+      })
+      .pipe(map((response) => GovernanceCasesQueryDtoSchema.parse(response)));
+  }
 
+  public getCase(caseId: string) {
+    return this.http
+      .get<unknown>(GOVERNANCE_ENDPOINTS.CASE(caseId))
+      .pipe(map((response) => GovernanceCaseQueryDtoSchema.parse(response)));
+  }
 
+  public getIncidents(
+    state: GovernanceIncidentState,
+    payload: ApiQueryPayload,
+  ) {
+    const body = mergeQueryWhere(payload, {
+      field: 'state',
+      op: 'EQ',
+      values: [state],
+    });
 
+    return this.http
+      .post<unknown>(GOVERNANCE_ENDPOINTS.INCIDENTS, body)
+      .pipe(map((response) => GovernanceIncidentsDtoSchema.parse(response)));
+  }
 
-
-
-protected onGridReady(params: GridReadyEvent<Grant>): void {
-  this.gridApi = params.api;
-
-  params.api.setGridOption(
-    'serverSideDatasource',
-    createQueryDatabaseSource<Grant, GrantsQueryDto>(
-      (payload) => this.grantQueriesApi.getGrants(payload),
-      (err: unknown): void => {
-        const uiError = mapErrorToUiError(
-          err,
-          'Nie udało się pobrać listy grantów',
-        );
-
-        this.toastSvc.error(
-          collapsibleToastByTemplateConfig(
-            uiError.title,
-            this.toastRef(),
-            generateToastErrorHtml(uiError),
-          ),
-        );
-      },
-      () => this.searchQuery(),
-    ),
-  );
+  public getIncident(incId: string) {
+    return this.http
+      .get<unknown>(GOVERNANCE_ENDPOINTS.INCIDENT(incId))
+      .pipe(map((response) => GovernanceIncidentDtoSchema.parse(response)));
+  }
 }
 
+Если в UI Incidents существует отдельный вариант ALL, его нужно преобразовать в отсутствие дополнительного where, а не state EQ ALL. На предоставленных снимках полный тип GovernanceIncidentState не показан.
 
 
 
+================================================================================
+05. widgets/governance/to-approve/to-approve.widget.ts — FULL FILE (предлагаемый)
+================================================================================
+
+import { Component, DestroyRef, inject, signal, TemplateRef, ViewChild } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+// ENTITIES
+import {
+  type GovernanceCaseScope,
+  type GovernanceCaseStatus,
+  type GovernanceCasesQueryDto,
+  GovernanceQueriesApi,
+  type GovernanceCase,
+  GovernanceRefreshEvent,
+} from '@entities/governance';
+// MODEL
+import { ToApproveDialogService } from './model/to-approve-dialog.service';
+// TABLE CONFIGURATION
+import { createToApproveGridConfig } from './configuration/to-approve-grid.config';
+// UI
+import { createQueryDatabaseSource } from '@shared/table';
+// EXTERNAL LIBS
+import { AgGridAngular } from 'ag-grid-angular';
+import type { GridReadyEvent, GridApi } from 'ag-grid-community';
+// ICG
+import type { MtToastTemplateContext } from '@citi-icg-172888/ng-icgds/toasts';
+
+@Component({
+  selector: 'app-to-approve-widget',
+  host: { binding: 'governance' },
+  imports: [AgGridAngular],
+  providers: [ToApproveDialogService],
+  templateUrl: './ui/to-approve.widget.html',
+  styleUrl: './ui/styles/to-approve.widget.css',
+})
+export class ToApproveWidget {
+  private readonly governanceQueriesApi = inject(GovernanceQueriesApi);
+  private readonly governanceRefreshEvent = inject(GovernanceRefreshEvent);
+  private readonly toApproveDialogService = inject(ToApproveDialogService);
+  private readonly selectedScope = signal<GovernanceCaseScope>('ALL');
+  private readonly selectedStatus = signal<GovernanceCaseStatus>('ALL');
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly gridApi = signal<GridApi<GovernanceCase> | null>(null);
+
+  readonly agGridConfig = createToApproveGridConfig(
+    (scope: GovernanceCaseScope) => {
+      this.selectedScope.set(scope);
+      this.refreshGrid();
+    },
+    (status: GovernanceCaseStatus) => {
+      this.selectedStatus.set(status);
+      this.refreshGrid();
+    },
+  );
+
+  constructor() {
+    this.governanceRefreshEvent.refreshCase$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.refreshGrid());
+  }
+
+  @ViewChild('toastTmpl', { static: true })
+  private toastRef!: TemplateRef<MtToastTemplateContext>;
+
+  protected onGridReady(params: GridReadyEvent<GovernanceCase>): void {
+    this.gridApi.set(params.api);
+    this.toApproveDialogService.setToastRef(this.toastRef);
+
+    params.api.setGridOption(
+      'serverSideDatasource',
+      createQueryDatabaseSource<GovernanceCase, GovernanceCasesQueryDto>(
+        (payload) => this.governanceQueriesApi.getCases(
+          this.selectedScope(),
+          this.selectedStatus(),
+          payload,
+        ),
+        (err: unknown): void => {
+          this.toApproveDialogService.showLoadDataErrorToast(err);
+        },
+      ),
+    );
+  }
+
+  private refreshGrid(): void {
+    const api = this.gridApi();
+    if (!api) return;
+
+    api.paginationGoToFirstPage();
+    api.refreshServerSide({ purge: true });
+  }
+}
+
+Решение: вместо локального applyServerSideTransaction используется refresh, чтобы сервер пересчитал scope, phase, порядок и count. Это может закрывать раскрытые detail-строки и сбрасывает страницу. Если сброс страницы после решения нежелателен, разделить refresh после решения и refresh после смены scope/status. Проверить точное имя #toastTmpl по существующему HTML и сохранить исходное значение, если оно отличается.
 
 
 
+================================================================================
+06. widgets/governance/to-approve/configuration/to-approve-grid.config.ts — FULL FILE
+================================================================================
+
+import type { GridOptions, RowModelType, Toolbar } from 'ag-grid-community';
+// ENTITIES
+import { type GovernanceCase, colDefs } from '@entities/governance';
+// GLOBAL CONFIGURATIONS
+import {
+  defaultCacheBlockSize,
+  defaultGridOptions,
+  defaultPaginationPageSize,
+  defaultPaginationPageSizeSelector,
+  defaultServerSideColDef,
+  defaultSideBar,
+} from '@shared/ui/ag-grid/ag-grid-table.config';
+// UI
+import { SelectCaseScopeComponent } from '../ui/select-case-scope/select-case-scope.component';
+import type {
+  SelectCaseScopeParams,
+  OnCaseScopeChange,
+} from '../ui/select-case-scope/model/select-case-scope.model';
+import { SelectCaseStatusComponent } from '../ui/select-case-status/select-case-status.component';
+import type {
+  SelectCaseStatusParams,
+  OnCaseStatusChange,
+} from '../ui/select-case-status/model/select-case-status.model';
+import { CaseDetailsComponent } from '../ui/case-details/case-details.component';
+
+const gridOptions: GridOptions<GovernanceCase> = {
+  ...defaultGridOptions,
+  masterDetail: true,
+  detailRowAutoHeight: true,
+  detailCellRenderer: CaseDetailsComponent,
+  getRowId: (params) => `${params.data.caseId}`,
+};
+
+const createToApproveGridConfig = (
+  onCaseScopeChange: OnCaseScopeChange,
+  onCaseStatusChange: OnCaseStatusChange,
+) => {
+  const defaultToolbar: Toolbar = {
+    items: [
+      {
+        key: 'case-scope',
+        toolbarItem: SelectCaseScopeComponent,
+        alignment: 'right',
+        toolbarItemParams: { onCaseScopeChange } as SelectCaseScopeParams,
+      },
+      {
+        key: 'case-status',
+        toolbarItem: SelectCaseStatusComponent,
+        alignment: 'right',
+        toolbarItemParams: { onCaseStatusChange } as SelectCaseStatusParams,
+      },
+    ],
+  };
+
+  return {
+    colDefs,
+    defaultColDef: defaultServerSideColDef,
+    sideBar: defaultSideBar,
+    gridOptions,
+    pagination: true,
+    paginationPageSize: defaultPaginationPageSize,
+    cacheBlockSize: defaultCacheBlockSize,
+    paginationPageSizeSelector: defaultPaginationPageSizeSelector,
+    toolbar: defaultToolbar,
+    rowModelType: 'serverSide' as RowModelType,
+  };
+};
+
+export { createToApproveGridConfig };
+
+Проверить: defaultCacheBlockSize — положительное целое <= 200 (или фактический лимит сервера); размеры страниц и cache blocks не обязаны совпадать, но удобнее использовать совместимые значения. Например, block=50 и page sizes 25/50/100/200. Не менять глобальные настройки без проверки других таблиц.
 
 
 
+================================================================================
+07. widgets/governance/to-approve/ui/to-approve.widget.html — PATCH
+================================================================================
+
+В существующем <ag-grid-angular> добавить или раскомментировать bindings:
+
+  [pagination]="agGridConfig.pagination"
+  [paginationPageSize]="agGridConfig.paginationPageSize"
+  [cacheBlockSize]="agGridConfig.cacheBlockSize"
+  [paginationPageSizeSelector]="agGridConfig.paginationPageSizeSelector"
+
+Сохранить существующие bindings:
+
+  [columnDefs]="agGridConfig.colDefs"
+  [defaultColDef]="agGridConfig.defaultColDef"
+  [sideBar]="agGridConfig.sideBar"
+  [gridOptions]="agGridConfig.gridOptions"
+  [toolbar]="agGridConfig.toolbar"
+  [rowModelType]="agGridConfig.rowModelType"
+  (gridReady)="onGridReady($event)"
+
+Не удалять классы, размеры, другие обработчики и ng-template для toast. Полный исходный HTML не предоставлен. Если pagination уже задана внутри gridOptions или шаблона, избегать противоречащих друг другу значений.
 
 
+
+================================================================================
+08. widgets/governance/incidents/... — PATCH / ШАБЛОН АДАПТАЦИИ
+================================================================================
+
+В IncidentsWidget заменить createTemporaryDatabaseSource на createQueryDatabaseSource из @shared/table. Сохранить фактические типы строки и обработчик ошибки из текущего виджета. Пример callback (selectedState — условное имя, сверить с кодом):
+
+  (payload) => this.governanceQueriesApi.getIncidents(
+    this.selectedState(),
+    payload,
+  )
+
+В конфигурации и HTML включить те же 4 параметра пагинации, что в разделах 06–07. Обязательно сохранить фильтр OPEN, если это очередь открытых инцидентов: сервер больше не устанавливает OPEN по умолчанию. Полный исходный IncidentsWidget не предоставлен.
+
+
+
+================================================================================
+09. entities/governance/ui/case-grid/configuration/case-grid.config.ts — ПРОВЕРКА
+================================================================================
+
+Не заменять весь файл: исходные colDefs не предоставлены. Сохранить форматтеры, labels и cell renderers. Проверить разрешённые сервером поля.
+
+Sort + Filter: caseId, phase, outcome, intentKind, intentRefId, targetCode,
+stageCursor, generation, maker, caseVersion, createdAt, closedAt, priority.
+Filter only: refusalCode, stageTotal, quorumFilled, quorumTotal, actionable.
+Search: intentKind, targetCode, maker.
+quorumByRole: sortable: false, filter: false.
+
+createdAt/closedAt — timestamp: старый общий mapper выдаёт YYYY-MM-DD,
+что не соответствует timestamp с offset. До реализации корректного
+маппинга календарного дня в диапазон timestamp отключить фильтры этих
+колонок в серверной таблице (filter: false), сортировку сохранить.
+Не отключать общий colDefs для всех потребителей без проверки.
+Если Advanced Filter включён, отдельно исключить неподдерживаемые поля.
+
+
+
+================================================================================
+10. ПРОВЕРКА ПАГИНАЦИИ / ОБЩИЙ DATASOURCE
+================================================================================
+
+Уже существующий createQueryDatabaseSource должен запрашивать BROWSE,
+startRow = params.request.startRow, limit = endRow - startRow, count = true.
+В success передаётся rowData = response.data и rowCount из page.count.value,
+если count не capped. Не использовать response.page.size как total.
+
+При capped=true не представлять count.value как точный total. Для навигации
+нужен отдельный согласованный предел доступных строк (по умолчанию 100000)
+и отображение 100000+. Иначе текущий общий datasource может запросить
+startRow + limit выше серверного предела. Не менять глобальную политику
+без проверки реального server configuration. Это отдельный edge case.
+
+Проверить Network:
+POST /api/governance/v1/cases/query?scope=INBOX
+{
+  "mode": "BROWSE",
+  "startRow": 0,
+  "limit": 50,
+  "count": true,
+  "where": { "field": "phase", "op": "NE", "values": ["CLOSED"] }
+}
+
+Следующий блок: startRow=50 при cacheBlockSize=50.
+При pageSize=25 и blockSize=50 следующая страница может использовать кеш,
+поэтому отдельный HTTP-запрос не обязателен на каждом клике.
+При ALL фильтр phase отсутствует, если его не добавил сам пользователь.
+При выборе COMPLETED: phase EQ CLOSED.
+При наличии column filter: оба условия объединены через AND.
+При отсутствии sort не отправлять искусственную сортировку: BROWSE
+сохраняет backend default priority ASC, caseId DESC.
+Проверить переход на первую страницу после изменения scope/status.
+Проверить обновление count после закрытия заявки.
+Проверить masterDetail, раскрытие и ошибки загрузки.
+
+Код составлен по фотографиям и migration-documentation.txt, не компилировался
+в репозитории. Изменения detail endpoints не предполагались. Полные исходники
+HTML, IncidentsWidget, colDefs и значения глобальных настроек не предоставлены.
