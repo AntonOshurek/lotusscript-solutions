@@ -1,1 +1,1 @@
-Get-Content -LiteralPath '.\api-migration-5a3fcc8-delete.txt' -Encoding UTF8 | ForEach-Object { if ($_ -and (Test-Path -LiteralPath $_ -PathType Leaf)) { Remove-Item -LiteralPath $_ -ErrorAction Stop } }
+Get-Content -LiteralPath '.\api-migration-5a3fcc8-delete.txt' -Encoding UTF8 | ForEach-Object { if ($_ -match '^frontend/(.+)$') { $path = Join-Path -Path '.' -ChildPath $Matches[1]; if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -ErrorAction Stop } } }
