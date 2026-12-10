@@ -1,5 +1,5 @@
-unzip -o tableaccess-transaction-pc-18f93e6.zip && (
+unzip -o "frontend/tableaccess-transaction-pc-18f93e6.zip" && (
   while IFS= read -r path; do
-    rm -f -- "$path" || exit 1
-  done < tableaccess-transaction-pc-18f93e6-delete.txt
+    rm -f -- "${path%$'\r'}" || exit 1
+  done < "frontend/tableaccess-transaction-pc-18f93e6-delete.txt"
 )
