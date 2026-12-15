@@ -1,6 +1,5 @@
-cd "$(git rev-parse --show-toplevel)" &&
-unzip -o frontend/generic-grid-tableaccess.zip && (
-  while IFS= read -r file; do
-    rm -f -- "$file" || exit 1
-  done < frontend/generic-grid-tableaccess-delete.txt
+unzip -o frontend/row-edit-notifications.zip && (
+  while IFS= read -r path; do
+    rm -f -- "$path" || exit 1
+  done < frontend/row-edit-notifications-delete.txt
 )
