@@ -1,5 +1,1 @@
-unzip -o frontend/row-edit-notifications.zip && (
-  while IFS= read -r path; do
-    rm -f -- "$path" || exit 1
-  done < frontend/row-edit-notifications-delete.txt
-)
+unzip -o frontend/row-edit-grid-highlights.zip
