@@ -1,5 +1,5 @@
-unzip -o frontend/generic-table-data-intake.zip && (
+unzip -o frontend/shared-request-errors.zip && (
   while IFS= read -r file; do
     rm -f -- "$file" || exit 1
-  done < frontend/generic-table-data-intake-delete.txt
+  done < frontend/shared-request-errors-delete.txt
 )
