@@ -1,2 +1,5 @@
-unzip -o frontend/generic-grid-default-theme.zip &&
-rm -f -- frontend/src/app/shared/generic-grid/grid-theme.ts
+unzip -o frontend/generic-table-data-intake.zip && (
+  while IFS= read -r file; do
+    rm -f -- "$file" || exit 1
+  done < frontend/generic-table-data-intake-delete.txt
+)
