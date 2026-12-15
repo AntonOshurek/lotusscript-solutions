@@ -1,5 +1,1 @@
-unzip -o frontend/shared-request-errors.zip && (
-  while IFS= read -r file; do
-    rm -f -- "$file" || exit 1
-  done < frontend/shared-request-errors-delete.txt
-)
+unzip -o frontend/shared-request-errors-abac-fix.zip
