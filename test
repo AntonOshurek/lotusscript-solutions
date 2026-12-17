@@ -1,1 +1,2 @@
-unzip -o frontend/generic-grid-dictionaries-appreport-calendar.zip
+unzip -o frontend/row-edit-backend-field-names.zip &&
+rm -f -- frontend/src/app/entities/row-edit/model/row-edit-field-label.ts
