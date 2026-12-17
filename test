@@ -1,1 +1,1 @@
-unzip -p frontend-architecture.zip frontend.patch | git apply --directory="$(git rev-parse --show-prefix)" --ignore-space-change -
+unzip -o frontend-architecture-src.zip
