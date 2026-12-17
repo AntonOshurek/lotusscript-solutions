@@ -1,2 +1,1 @@
-unzip -o frontend/row-edit-backend-field-names.zip &&
-rm -f -- frontend/src/app/entities/row-edit/model/row-edit-field-label.ts
+unzip -o tables-editors-icons-pagination.zip
