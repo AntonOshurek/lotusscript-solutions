@@ -1,3 +1,1 @@
-unzip -o aml-frontend-fixes-src.zip &&
-rm -f src/app/pages/table-browser/table-browser.page.{ts,html,css} \
-      src/app/shared/routing/table-browser.route.ts
+unzip -o approval-history-status-src.zip
