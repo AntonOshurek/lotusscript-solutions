@@ -1,0 +1,429 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xp:view xmlns:xp="http://www.ibm.com/xsp/core" pageTitle="Choose a location">
+    <xp:this.beforePageLoad><![CDATA[#{javascript:
+        var stage = "NOTES_SESSION";
+        try {
+            var picker = String(context.getUrlParameter("picker") || "");
+            var noteId = String(context.getUrlParameter("mapNote") || "");
+            var owner = String(session.getEffectiveUserName());
+            var localUser = String(database.getServer()) == "" && !session.isOnServer() &&
+                owner != "" && owner.toLowerCase() != "anonymous";
+            viewScope.put("localUser", localUser);
+            viewScope.put("picker", picker);
+            if (!localUser) {
+                viewScope.put("problem", "Open this XPage in the local HCL Notes Standard client.");
+            } else if (picker != "" || noteId != "") {
+                if (picker == "" || !/^[0-9a-fA-F]{1,8}$/.test(noteId) || /^0+$/.test(noteId)) {
+                    viewScope.put("problem", "Update GoogleMapPickerNotes and reopen the map from the form (MAP_LINK).");
+                } else {
+                    stage = "MAP_NOTE_OPEN";
+                    var exchange = database.getDocumentByID(noteId);
+                    if (exchange == null || String(exchange.getItemValueString("MapRequestId")) != picker ||
+                            String(exchange.getItemValueString("MapOwner")) != owner ||
+                            String(exchange.getItemValueString("MapResult")) != "") {
+                        viewScope.put("problem", "This selection has ended. Open the map again from your document.");
+                    } else {
+                        stage = "MAP_NOTE_READ";
+                        viewScope.put("mapNote", noteId);
+                        viewScope.put("hint", exchange.getItemValueString("MapHint"));
+                        viewScope.put("point", exchange.getItemValueString("MapPoint"));
+                    }
+                }
+            }
+        } catch (failure) {
+            viewScope.put("problem", "Notes could not open this map session (" + stage + "). Reopen the map from the form.");
+        }
+    }]]></xp:this.beforePageLoad>
+
+    <xp:inputHidden id="mapCommand" value="#{viewScope.mapCommand}" />
+    <xp:inputHidden id="mapArgument" value="#{viewScope.mapArgument}" />
+    <xp:button id="submitRequest" value="Submit" styleClass="map-submit" style="display:none">
+        <xp:eventHandler event="onclick" submit="true" refreshMode="partial" refreshId="mapReply"
+            onComplete="NotesMap.receive()" onError="NotesMap.failed()">
+            <xp:this.action><![CDATA[#{javascript:
+                // This key is visible in the image URL. Restrict it to Maps Static API.
+                var staticMapsKey = "";
+                // Keep the separate Geocoding API key out of the image URL.
+                var googleApiKey = "";
+                var command = String(viewScope.get("mapCommand"));
+                var argument = String(viewScope.get("mapArgument") || "");
+                var stage = "MAP_NOTE_OPEN";
+
+                function mapImageUrl(parts) {
+                    if (!/^[A-Za-z0-9_-]+$/.test(staticMapsKey))
+                        return "error:Set staticMapsKey in the XPage to a Maps Static API key (MAP_KEY).";
+                    return "map:https://maps.googleapis.com/maps/api/staticmap?size=640x480&scale=2&format=png" +
+                        "&language=uk&region=UA&center=" + parts[0] + "," + parts[1] +
+                        "&zoom=" + parts[2] + "&key=" + staticMapsKey;
+                }
+
+                function geocode(parameter, value) {
+                    if (!/^[A-Za-z0-9_-]+$/.test(googleApiKey))
+                        return "error:Set googleApiKey in the XPage to a Geocoding API key (GEO_KEY).";
+                    stage = "GEO_URL";
+                    var query = parameter == "address" ?
+                        "components=country%3AUA&address=" + java.net.URLEncoder.encode(value, "UTF-8") :
+                        "latlng=" + value;
+                    var url = new java.net.URL("https://maps.googleapis.com/maps/api/geocode/json?language=uk&" +
+                        query + "&key=" + googleApiKey);
+                    stage = "GEO_CONNECT";
+                    var connection = url.openConnection();
+                    var reader = null;
+                    try {
+                        connection.setInstanceFollowRedirects(false);
+                        connection.setConnectTimeout(6000);
+                        connection.setReadTimeout(12000);
+                        connection.setUseCaches(false);
+                        stage = "GEO_HTTP";
+                        var status = connection.getResponseCode();
+                        if (status == 407) return "error:The proxy requires authentication (HTTP 407).";
+                        if (status == 429) return "error:Geocoding API reached its request limit (HTTP 429).";
+                        if (status != 200) return "error:Geocoding API returned HTTP " + status +
+                            (status == 403 ? ". Check the key and API restrictions." : ". Try again later.");
+                        stage = "GEO_READ";
+                        reader = new java.io.BufferedReader(new java.io.InputStreamReader(connection.getInputStream(), "UTF-8"));
+                        var lines = [];
+                        var line = reader.readLine();
+                        while (line != null) {
+                            lines.push(String(line));
+                            line = reader.readLine();
+                        }
+                        var body = lines.join("");
+                        if (!/^\s*\{/.test(body)) return "error:Expected a JSON address response. Check the proxy (GEO_RESPONSE).";
+                        return "geo:" + body;
+                    } finally {
+                        try { if (reader != null) reader.close(); } catch (closeError) {}
+                        try { connection.disconnect(); } catch (disconnectError) {}
+                    }
+                }
+
+                function failureMessage(failure) {
+                    if (stage.indexOf("MAP_NOTE_") == 0)
+                        return "Notes could not access the map session (" + stage + "). Reopen the map from the form.";
+                    if (stage == "MAP_INPUT") return "Notes could not prepare the map request (MAP_INPUT).";
+                    // A Java exception can contain the address and the entire URL, including the key.
+                    // Only use it to identify known errors. Never display its text.
+                    var detail = String(failure);
+                    try {
+                        var cause = failure;
+                        for (var i = 0; i < 5; i++) {
+                            cause = cause.getCause();
+                            if (cause == null) break;
+                            detail += " " + String(cause);
+                        }
+                    } catch (noCause) {}
+                    if (/SecurityException|AccessControlException|ECL Permission Denied|access denied/i.test(detail))
+                        return "Notes blocked network access. Check the XPage signer's network permission (GEO_ECL).";
+                    if (/SSL|PKIX|certificate|CertPath|handshake/i.test(detail))
+                        return "The secure connection failed. Check the Notes Java certificates and proxy (GEO_TLS).";
+                    if (/UnknownHostException/i.test(detail)) return "Notes cannot resolve the host. Check DNS and proxy settings (GEO_DNS).";
+                    if (/SocketTimeoutException|timed out/i.test(detail)) return "Address lookup timed out. Try again (GEO_TIMEOUT).";
+                    if (/ConnectException|NoRouteToHostException/i.test(detail))
+                        return "Notes cannot reach maps.googleapis.com. Check the network and proxy (GEO_NETWORK).";
+                    if (/TypeError|ReferenceError|NoSuchMethod|ClassNotFound/i.test(detail))
+                        return "Notes could not run the XPage code (" + stage + ", SCRIPT).";
+                    return "The address lookup failed (" + stage + ").";
+                }
+
+                function runCommand() {
+                    if (!viewScope.get("localUser") || viewScope.get("problem"))
+                        return "error:Open the map from your local Notes document.";
+                    var picker = String(viewScope.get("picker") || "");
+                    if (picker != "") {
+                        var exchange = database.getDocumentByID(String(viewScope.get("mapNote")));
+                        stage = "MAP_NOTE_READ";
+                        if (exchange == null || String(exchange.getItemValueString("MapRequestId")) != picker ||
+                                String(exchange.getItemValueString("MapOwner")) != String(session.getEffectiveUserName()) ||
+                                String(exchange.getItemValueString("MapResult")) != "" ||
+                                exchange.getFirstItem("MapExpires").getDateTimeValue().toJavaDate().getTime() <= new Date().getTime())
+                            return "error:This selection has ended. Open the map again from your document.";
+                        if (command == "apply" || command == "cancel") {
+                            if (command == "apply" && (argument.length > 12000 || argument.charAt(0) != "{"))
+                                return "error:Select a location before applying it.";
+                            stage = "MAP_NOTE_SAVE";
+                            exchange.replaceItemValue("MapResult", command == "cancel" ? "cancelled" : "picked:" + argument);
+                            if (!exchange.save(false, false)) return "error:Selection changed. Reopen the map in Notes.";
+                            return "done:" + command;
+                        }
+                    }
+                    stage = "MAP_INPUT";
+                    if (command == "find" && argument.length > 0 && argument.length <= 400)
+                        return geocode("address", argument);
+                    var parts = argument.split(",");
+                    if (!/^-?[0-9]+(\.[0-9]+)?,-?[0-9]+(\.[0-9]+)?(,[0-9]+)?$/.test(argument) ||
+                            Math.abs(Number(parts[0])) > 85.05113 || Math.abs(Number(parts[1])) > 180)
+                        return "error:Invalid map coordinates.";
+                    if (command == "pick" && parts.length == 2) return geocode("latlng", argument);
+                    if (command == "map" && parts.length == 3 && Number(parts[2]) >= 5 && Number(parts[2]) <= 20)
+                        return mapImageUrl(parts);
+                    return "error:Invalid map request.";
+                }
+
+                try {
+                    requestScope.put("mapResponse", runCommand());
+                } catch (failure) {
+                    requestScope.put("mapResponse", "error:" + failureMessage(failure));
+                }
+            }]]></xp:this.action>
+        </xp:eventHandler>
+    </xp:button>
+    <xp:panel id="mapReply" style="display:none">
+        <xp:text id="response" styleClass="map-response" value="#{requestScope.mapResponse}" />
+    </xp:panel>
+    <div style="display:none">
+        <xp:text id="initialQuery" styleClass="map-hint" value="#{viewScope.hint}" />
+        <xp:text id="initialPoint" styleClass="map-point" value="#{viewScope.point}" />
+        <xp:text id="pickerId" styleClass="map-id" value="#{viewScope.picker}" />
+        <xp:text id="problem" styleClass="map-problem" value="#{viewScope.problem}" />
+    </div>
+
+    <style type="text/css">
+        html, body { margin: 0; background: #edf1f3; color: #1b2f3d; font: 15px/1.35 Arial, sans-serif; }
+        .picker { display: flex; flex-direction: column; height: 100vh; }
+        .tools, .result { display: flex; align-items: center; padding: 10px; background: white; }
+        .picker button, .picker input { padding: 7px 10px; margin: 2px; font: inherit; }
+        .picker input { min-width: 90px; max-width: 440px; flex: 1; }
+        .picker button { cursor: pointer; white-space: nowrap; border: 1px solid #9aadb8;
+            color: #193550; border-radius: 4px; background: #f5f8fa; }
+        .picker .apply { background: #155889; color: white; border-color: #155889; }
+        .picker button:disabled { opacity: .48; cursor: default; }
+        .picker [hidden] { display: none; }
+        .picker .status { flex: 1; margin: 0 12px 0 0; }
+        .stage { display: flex; flex: 1; align-items: center; justify-content: center; min-height: 0; }
+        .sheet { position: relative; }
+        .sheet img { display: block; width: 100%; height: 100%; cursor: crosshair; }
+        .dot { position: absolute; width: 12px; height: 12px; margin: -8px; border-radius: 50%;
+            background: #bf2525; border: 2px solid white; box-shadow: 0 1px 5px #222; pointer-events: none; }
+    </style>
+    <div class="picker">
+        <div class="tools">
+            <input class="query" type="text" maxlength="400" placeholder="Street or city in Ukraine" aria-label="Address" />
+            <button type="button" class="find">Find on map</button>
+            <button type="button" class="out" aria-label="Zoom out">−</button>
+            <button type="button" class="in" aria-label="Zoom in">+</button>
+            <button type="button" class="center">Center on point</button>
+        </div>
+        <div class="stage">
+            <div class="sheet" hidden="hidden">
+                <img class="map" alt="Google map. Click a building to select it." draggable="false" referrerpolicy="origin" />
+                <span class="dot" hidden="hidden"></span>
+            </div>
+        </div>
+        <div class="result">
+            <p class="status" role="status">Opening the map in Notes…</p>
+            <button type="button" class="retry" hidden="hidden">Load map</button>
+            <button type="button" class="apply" disabled="disabled">Use this location</button>
+            <button type="button" class="cancel">Cancel</button>
+        </div>
+    </div>
+    <xp:scriptBlock id="clientCode"><xp:this.value><![CDATA[
+var NotesMap = (function () {
+    // Use ES5 syntax for the engine embedded in Notes 12.
+    function get(selector) { return document.querySelector(selector); }
+    function text(selector) {
+        var node = get(selector);
+        return node ? node.textContent : "";
+    }
+    var center, zoom, point, selection, pending, linked, finished;
+    var status, query, sheet, image, dot, apply, imageTimer;
+    function fitImage() {
+        var stage = get(".stage");
+        var scale = Math.min(stage.clientWidth / 640, stage.clientHeight / 480, 2);
+        sheet.style.width = (640 * scale) + "px";
+        sheet.style.height = (480 * scale) + "px";
+    }
+    function controls() {
+        query.disabled = !!pending || finished;
+        get(".find").disabled = query.disabled;
+        get(".in").disabled = query.disabled || zoom >= 20;
+        get(".out").disabled = query.disabled || zoom <= 5;
+        get(".center").disabled = query.disabled || !point;
+        get(".cancel").disabled = query.disabled && pending !== "image";
+        get(".retry").hidden = query.disabled || !sheet.hidden;
+        apply.disabled = query.disabled || !linked || !selection;
+    }
+    function request(command, argument) {
+        if (pending || finished) return;
+        pending = command;
+        controls();
+        status.textContent = command === "map" ? "Loading map…" :
+            command === "pick" ? "Looking up this point…" :
+            command === "find" ? "Finding the address…" : "Updating Notes…";
+        get('input[id$=":mapCommand"]').value = command;
+        get('input[id$=":mapArgument"]').value = argument;
+        get(".map-submit").click();
+    }
+    function clearPoint() {
+        point = selection = null;
+        dot.hidden = true;
+        controls();
+    }
+    function coordinates(position) {
+        return position.lat.toFixed(7) + "," + position.lng.toFixed(7);
+    }
+    function showMap(position, level) {
+        if (pending || finished) return;
+        center = position;
+        zoom = Math.max(5, Math.min(20, level));
+        clearPoint();
+        sheet.hidden = true;
+        request("map", coordinates(center) + "," + zoom);
+    }
+    function finishImage(problem) {
+        if (pending !== "image") return;
+        window.clearTimeout(imageTimer);
+        pending = "";
+        if (problem) {
+            image.removeAttribute("src");
+            status.textContent = problem;
+        } else {
+            sheet.hidden = false;
+            fitImage();
+            status.textContent = "Click a building to see its address." + (linked ? "" : " Preview only.");
+        }
+        controls();
+    }
+    function loadImage(url) {
+        pending = "image";
+        imageTimer = window.setTimeout(function () {
+            finishImage("The map took too long to load. Check the connection and try again (MAP_TIMEOUT).");
+        }, 20000);
+        image.src = url;
+    }
+    function find() {
+        if (pending || finished) return;
+        clearPoint();
+        if (!query.value.trim()) {
+            status.textContent = "Enter a street or city, for example Khreshchatyk, Kyiv.";
+            query.focus();
+            return;
+        }
+        request("find", query.value.trim());
+    }
+    function pick(event) {
+        if (pending || finished || sheet.hidden) return;
+        var rect = image.getBoundingClientRect();
+        var x = (event.clientX - rect.left) / rect.width;
+        var y = (event.clientY - rect.top) / rect.height;
+        // The image is 640 by 480 logical pixels, even at scale=2.
+        var world = 256 * Math.pow(2, zoom);
+        var radians = center.lat * Math.PI / 180;
+        var mercator = Math.log(Math.tan(Math.PI / 4 + radians / 2));
+        mercator -= (y - 0.5) * 480 * 2 * Math.PI / world;
+        point = {
+            lat: (2 * Math.atan(Math.exp(mercator)) - Math.PI / 2) * 180 / Math.PI,
+            lng: center.lng + (x - 0.5) * 640 * 360 / world
+        };
+        selection = null;
+        dot.style.left = (100 * x) + "%";
+        dot.style.top = (100 * y) + "%";
+        dot.hidden = false;
+        request("pick", coordinates(point));
+    }
+    function readAddress(data, command) {
+        if (data.status !== "OK" && data.status !== "ZERO_RESULTS") {
+            var code = /^[A-Z_]{1,48}$/.test(data.status) ? data.status : "GEO_RESPONSE";
+            var advice = code === "REQUEST_DENIED" ? "Check the Geocoding API key and restrictions." :
+                code === "OVER_QUERY_LIMIT" || code === "OVER_DAILY_LIMIT" ? "Check the Google project quota and billing." :
+                "Try again or check the address.";
+            status.textContent = "Geocoding API failed (" + code + "). " + advice;
+            return;
+        }
+        var entry = data.results[0];
+        if (!entry || entry.types.indexOf("country") !== -1) {
+            status.textContent = "No address found. Check the spelling or pick a nearby building.";
+            return;
+        }
+        function part(type, name) {
+            for (var i = 0; i < entry.address_components.length; i++) {
+                var field = entry.address_components[i];
+                if (field.types.indexOf(type) !== -1) return field[name || "long_name"];
+            }
+            return "";
+        }
+        if (part("country", "short_name") !== "UA") {
+            status.textContent = "Choose a location in Ukraine.";
+            return;
+        }
+        if (command === "find") {
+            var level = part("street_number") ? 18 : (part("route") ? 16 : 12);
+            query.value = entry.formatted_address;
+            window.setTimeout(function () { showMap(entry.geometry.location, level); }, 0);
+            return;
+        }
+        selection = {fullAddress: entry.formatted_address, street: part("route"),
+            buildingNumber: part("street_number"), postalCode: part("postal_code"),
+            city: part("locality") || part("postal_town"),
+            coordinates: point.lng.toFixed(7) + ", " + point.lat.toFixed(7)};
+        status.textContent = selection.fullAddress + (selection.buildingNumber ? "" : " — No building number returned.") +
+            (linked ? "" : " Open the map from the form to apply it.");
+    }
+    function failed() {
+        pending = "";
+        status.textContent = "The XPage could not complete the request. Reopen the map in Notes.";
+        controls();
+    }
+    function receive() {
+        var command = pending;
+        var reply = text(".map-response");
+        pending = "";
+        if (reply.indexOf("error:") === 0) {
+            status.textContent = reply.slice(6);
+        } else if (command === "map" && reply.indexOf("map:https://maps.googleapis.com/maps/api/staticmap?") === 0) {
+            loadImage(reply.slice(4));
+        } else if ((command === "find" || command === "pick") && reply.indexOf("geo:") === 0) {
+            try { readAddress(JSON.parse(reply.slice(4)), command); }
+            catch (e) { status.textContent = "Google returned an unreadable address."; }
+        } else if (reply === "done:apply" || reply === "done:cancel") {
+            finished = true;
+            status.textContent = reply === "done:apply" ? "Location sent. Return to the form and save the document." :
+                "Selection cancelled. Return to the form.";
+        } else { failed(); }
+        controls();
+    }
+    function start() {
+        status = get(".status");
+        query = get(".query");
+        sheet = get(".sheet");
+        image = get(".map");
+        dot = get(".dot");
+        apply = get(".apply");
+        linked = !!text(".map-id").trim();
+        apply.hidden = get(".cancel").hidden = !linked;
+        finished = !!text(".map-problem").trim();
+        if (finished) { status.textContent = text(".map-problem"); controls(); return; }
+        window.addEventListener("resize", fitImage);
+        image.onload = function () { finishImage(""); };
+        image.onerror = function () {
+            finishImage("Notes could not load the map. Check Maps Static API, key restrictions and network access (MAP_IMAGE).");
+        };
+        image.onclick = pick;
+        query.value = text(".map-hint");
+        query.oninput = clearPoint;
+        query.onkeydown = function (event) {
+            if (event.keyCode === 13) { event.preventDefault(); find(); }
+        };
+        get(".find").onclick = find;
+        get(".in").onclick = function () { showMap(point || center, zoom + 1); };
+        get(".out").onclick = function () { showMap(point || center, zoom - 1); };
+        get(".center").onclick = function () { showMap(point, zoom); };
+        get(".retry").onclick = function () { showMap(center, zoom); };
+        get(".cancel").onclick = function () {
+            if (pending === "image") finishImage("Cancelling…");
+            request("cancel", "");
+        };
+        apply.onclick = function () { if (linked && selection) request("apply", JSON.stringify(selection)); };
+        center = {lat: 48.5, lng: 31.3};
+        zoom = 5;
+        var pair = text(".map-point").split(",");
+        if (pair.length === 2 && pair[0].trim() && pair[1].trim() &&
+                Math.abs(Number(pair[0])) <= 180 && Math.abs(Number(pair[1])) <= 85) {
+            showMap({lng: Number(pair[0]), lat: Number(pair[1])}, 17);
+        } else if (query.value.trim()) find();
+        else showMap(center, zoom);
+    }
+    return {start: start, receive: receive, failed: failed};
+}());
+window.addEventListener("load", function () { window.setTimeout(NotesMap.start, 0); });
+    ]]></xp:this.value></xp:scriptBlock>
+</xp:view>
