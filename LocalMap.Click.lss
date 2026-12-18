@@ -1,0 +1,4 @@
+Sub Click(Source As Button)
+    Call PickAddressLocally("", "Street", "BuildingNumber", _
+        "PostalCode", "City", "Coordinates")
+End Sub

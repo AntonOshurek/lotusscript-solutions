@@ -1,0 +1,225 @@
+Option Declare
+Use "MapPickerLocalJava"
+UseLSX "*javacon"
+
+' GoogleMapPickerLocal - the independent Local map button for the Windows Notes client.
+' Add Use "GoogleMapPickerLocal" to the new button's (Options).
+' In Click: Call PickAddressLocally("", "Street", "BuildingNumber", "PostalCode", "City", "Coordinates")
+' Or: Call PickAddressLocally("FullAddress", "", "", "", "", "Coordinates")
+' Each parameter is the name of an editable text field. "" skips the field.
+' Coordinates are the clicked longitude, latitude. The user saves the original form.
+' Leave the key empty to test the round trip before connecting to Google.
+' Use a browser key restricted to http://127.0.0.1:17843/* and the two Maps APIs.
+Private Const LOCAL_MAPS_BROWSER_KEY = ""
+Private Const LOCAL_PAGE_PREFIX = "http://127.0.0.1:17843/MapPickerLocal.xsp#"
+Private Const PICKER_TITLE = "Local map"
+
+' Keep the Java session and its object alive between Notes timer events.
+Private mapJavaSession As JavaSession
+Private mapJavaClass As JavaClass
+Private mapBridge As JavaObject
+Private pickerTimer As NotesTimer
+Private targetDocument As NotesUIDocument
+Private fieldNames(0 To 5) As String
+Private initialText(0 To 5) As String
+
+Public Sub PickAddressLocally(ByVal fullAddressField As String, ByVal streetField As String, _
+        ByVal buildingField As String, ByVal postalField As String, ByVal cityField As String, _
+        ByVal coordinatesField As String)
+    Dim ui As New NotesUIWorkspace
+    Dim shellApp As Variant
+    Dim browserUrl As String
+    Dim browserKey As String
+    Dim hint As String
+    Dim initialCoordinates As String
+    Dim problem As String
+    Dim stage As String
+    On Error GoTo failed
+
+    stage = "Open the form in edit mode (MAP_FORM)."
+    If Not (pickerTimer Is Nothing) Then Call CloseLocalPicker()
+    Set targetDocument = ui.CurrentDocument
+    If targetDocument Is Nothing Then Error 1001, "Open a document before choosing a location."
+    If Not targetDocument.EditMode Then Error 1001, "Open the document in edit mode first."
+    fieldNames(0) = Trim$(fullAddressField)
+    fieldNames(1) = Trim$(streetField)
+    fieldNames(2) = Trim$(buildingField)
+    fieldNames(3) = Trim$(postalField)
+    fieldNames(4) = Trim$(cityField)
+    fieldNames(5) = Trim$(coordinatesField)
+    stage = "Check the destination field names in the Local map button (MAP_FIELDS)."
+    Call ReadDestinationFields()
+    browserKey = Trim$(LOCAL_MAPS_BROWSER_KEY)
+    hint = initialText(0)
+    If hint = "" Then hint = Trim$(initialText(1) & " " & initialText(2) & " " & initialText(4))
+    hint = Left$(hint, 400)
+    initialCoordinates = Left$(initialText(5), 80)
+    If browserKey = "" Then
+        hint = ""
+        initialCoordinates = ""
+    End If
+
+    stage = "Notes could not start Java. Check the signed library and LS2J (MAP_JAVA)."
+    Set mapJavaSession = New JavaSession()
+    stage = "Check the MapPickerLocalJava library and the LocalMapBridge class (MAP_CLASS)."
+    Set mapJavaClass = mapJavaSession.GetClass("LocalMapBridge")
+    Set mapBridge = mapJavaClass.CreateObject()
+    stage = "Notes could not start the local map. Check Java permissions (MAP_START)."
+    browserUrl = mapBridge.openMap(browserKey, hint, initialCoordinates)
+    If Left$(browserUrl, Len(LOCAL_PAGE_PREFIX)) <> LOCAL_PAGE_PREFIX Or Len(browserUrl) <> Len(LOCAL_PAGE_PREFIX) + 43 Then _
+        Error 1001, MapLaunchProblem(browserUrl)
+
+    stage = "Notes could not start the map timer (MAP_TIMER)."
+    Set pickerTimer = New NotesTimer(2)
+    pickerTimer.Enabled = False
+    On Event Alarm From pickerTimer Call CheckLocalPicker
+    stage = "Could not open your default Windows browser. Check Shell.Application permissions (MAP_BROWSER)."
+    Set shellApp = CreateObject("Shell.Application")
+    Call shellApp.ShellExecute(browserUrl, "", "", "open", 1)
+    pickerTimer.Enabled = True
+    Exit Sub
+failed:
+    If Err = 1001 Then
+        problem = Error$
+    Else
+        problem = stage & " Notes code " & CStr(Err) & "."
+    End If
+    Resume reportProblem
+reportProblem:
+    Call CloseLocalPicker()
+    MessageBox problem, 48, PICKER_TITLE
+End Sub
+
+Private Function MapLaunchProblem(ByVal responseCode As String) As String
+    Select Case responseCode
+    Case "MAP_PORT_BUSY", "MAP_ALREADY_OPEN"
+        MapLaunchProblem = "Port 17843 is busy. Cancel the previous local map or check the port with IT (MAP_PORT_BUSY)."
+    Case "MAP_TEMPLATE"
+        MapLaunchProblem = "Import MapPickerLocal.xsp as a resource in MapPickerLocalJava and save the library (MAP_TEMPLATE)."
+    Case "MAP_PERMISSION"
+        MapLaunchProblem = "Java could not start the local connection. Ask IT to check the signed code and workstation policy (MAP_PERMISSION)."
+    Case "MAP_JAVA_HTTP"
+        MapLaunchProblem = "Check that the Notes Java runtime includes the HTTP server classes (MAP_JAVA_HTTP)."
+    Case "MAP_IO"
+        MapLaunchProblem = "Could not read the page or open port 17843 on this computer (MAP_IO)."
+    Case Else
+        MapLaunchProblem = "Check the local Java library and restart the map (MAP_START)."
+    End Select
+End Function
+
+Private Sub ReadDestinationFields()
+    Dim i As Integer
+    Dim j As Integer
+    Dim countFields As Integer
+    For i = 0 To 5
+        initialText(i) = ""
+        If fieldNames(i) <> "" Then
+            For j = 0 To i - 1
+                If LCase$(fieldNames(j)) = LCase$(fieldNames(i)) Then _
+                    Error 1001, "Each destination must have a different field name."
+            Next
+            initialText(i) = targetDocument.FieldGetText(fieldNames(i))
+            countFields = countFields + 1
+        End If
+    Next
+    If countFields = 0 Then Error 1001, "Set at least one destination field in the map button."
+End Sub
+
+Private Sub CheckLocalPicker(source As NotesTimer)
+    Dim reply As String
+    Dim problem As String
+    On Error GoTo failed
+    source.Enabled = False
+    reply = mapBridge.pollMap()
+    Select Case reply
+    Case "waiting"
+        If Not targetDocument.EditMode Then
+            Call CloseLocalPicker()
+            Exit Sub
+        End If
+        source.Enabled = True
+        Exit Sub
+    Case "cancelled"
+        Print "Map selection cancelled."
+    Case "connected"
+        Call CloseLocalPicker()
+        MessageBox "Browser connection confirmed. No address fields were changed (MAP_CONNECTED).", 64, PICKER_TITLE
+        Exit Sub
+    Case "expired"
+        Print "The local map expired. Open it again from the form."
+    Case Else
+        If Left$(reply, 7) <> "picked:" Then Error 1001, "Unexpected map reply (MAP_REPLY)."
+        Call ApplySelection(Mid$(reply, 8))
+    End Select
+    Call CloseLocalPicker()
+    Exit Sub
+failed:
+    If Err = 1001 Then
+        problem = Error$
+    Else
+        problem = "Could not receive the selection. Check that the original form is still open for editing (MAP_RECEIVE). Notes code " & CStr(Err) & "."
+    End If
+    Resume reportProblem
+reportProblem:
+    Call CloseLocalPicker()
+    MessageBox problem, 48, PICKER_TITLE
+End Sub
+
+Private Sub ApplySelection(ByVal payload As String)
+    Dim session As New NotesSession
+    Dim json As NotesJSONNavigator
+    Dim jsonField As NotesJSONElement
+    Dim keys As Variant
+    Dim values(0 To 5) As String
+    Dim i As Integer
+    Dim j As Integer
+    Dim problem As String
+    If Not targetDocument.EditMode Then Error 1001, "The original document is no longer in edit mode."
+    keys = Split("fullAddress|street|buildingNumber|postalCode|city|coordinates", "|")
+    Set json = session.CreateJSONNavigator(payload)
+    For i = 0 To 5
+        Set jsonField = json.GetElementByName(CStr(keys(i)))
+        If jsonField Is Nothing Then Error 1001, "The browser returned an incomplete address (MAP_PAYLOAD)."
+        If jsonField.Type <> JSONELEM_TYPE_STRING Then Error 1001, "The browser returned invalid address data (MAP_PAYLOAD)."
+        values(i) = CStr(jsonField.Value)
+        If Len(values(i)) > 2000 Or InStr(values(i), Chr$(0)) > 0 Or InStr(values(i), Chr$(10)) > 0 Or InStr(values(i), Chr$(13)) > 0 Then _
+            Error 1001, "The browser returned invalid address text (MAP_PAYLOAD)."
+        If fieldNames(i) <> "" Then
+            If targetDocument.FieldGetText(fieldNames(i)) <> initialText(i) Then _
+                Error 1001, "Field " & fieldNames(i) & " changed while the map was open. Reopen the map to apply the location."
+        End If
+    Next
+    If Trim$(values(0)) = "" Or InStr(values(5), ", ") = 0 Then _
+        Error 1001, "The selected address or coordinates are missing (MAP_PAYLOAD)."
+    On Error GoTo writeFailed
+    For i = 0 To 5
+        If fieldNames(i) <> "" Then Call targetDocument.FieldSetText(fieldNames(i), values(i))
+    Next
+    Print "Address applied. Save the document to keep the changes."
+    Exit Sub
+writeFailed:
+    problem = "Could not write field " & fieldNames(i) & ". Check that it is an editable text field. Notes code " & CStr(Err) & "."
+    Resume undoWrites
+undoWrites:
+    On Error Resume Next
+    For j = i - 1 To 0 Step -1
+        If fieldNames(j) <> "" Then
+            Err = 0
+            Call targetDocument.FieldSetText(fieldNames(j), initialText(j))
+            If Err <> 0 Then problem = problem & " Review field " & fieldNames(j) & " before saving."
+        End If
+    Next
+    On Error GoTo 0
+    Error 1001, problem
+End Sub
+
+Private Sub CloseLocalPicker()
+    On Error Resume Next
+    If Not (pickerTimer Is Nothing) Then pickerTimer.Enabled = False
+    If Not (mapBridge Is Nothing) Then Call mapBridge.closeMap()
+    Set mapBridge = Nothing
+    Set mapJavaClass = Nothing
+    Set mapJavaSession = Nothing
+    Set pickerTimer = Nothing
+    Set targetDocument = Nothing
+End Sub
