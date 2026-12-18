@@ -1,0 +1,493 @@
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.BindException;
+import java.net.InetSocketAddress;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.Timer;
+import java.util.TimerTask;
+
+/**
+ * One instance per open picker. Only the Notes thread calls the three public
+ * methods. HTTP workers never access the Notes API, NSF or the file system.
+ */
+public final class LocalMapBridge {
+    private static final String IP = "127.0.0.1";
+    private static final int PORT = 17843;
+    private static final String HOST = IP + ":" + PORT;
+    private static final String ORIGIN = "http://" + HOST;
+    private static final String PAGE = "/MapPickerLocal.xsp";
+    private static final long LIFETIME_MS = 10 * 60 * 1000L;
+    private static final int MAX_BYTES = 16384;
+    private volatile String result = "waiting";
+    private Listener listener;
+
+    public LocalMapBridge() {}
+
+    // LS2J maps a Java char[] directly to a LotusScript String, including Cyrillic.
+    public synchronized char[] openMap(String browserKey, String hint, String coordinates) {
+        return startPicker(browserKey, hint, coordinates).toCharArray();
+    }
+
+    private String startPicker(String browserKey, String hint, String coordinates) {
+        if (listener != null || !"waiting".equals(result)) return "MAP_ALREADY_OPEN";
+        String failure;
+        try {
+            byte[] random = new byte[32];
+            new SecureRandom().nextBytes(random);
+            String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+            String settings = "key=" + encode(browserKey) + "&q=" + encode(hint)
+                    + "&coords=" + encode(coordinates);
+            listener = new Listener(ticket, pageHtml(), settings);
+            listener.start();
+            // The token is in the fragment. It is never a request path or referrer.
+            return ORIGIN + PAGE + "#" + ticket;
+        } catch (BindException e) {
+            failure = "MAP_PORT_BUSY";
+        } catch (SecurityException e) {
+            failure = "MAP_PERMISSION";
+        } catch (LinkageError e) {
+            failure = "MAP_JAVA_HTTP";
+        } catch (IOException e) {
+            failure = "MAP_IO";
+        } catch (RuntimeException e) {
+            failure = "MAP_START";
+        }
+        closeMap();
+        return failure;
+    }
+
+    public char[] pollMap() {
+        return result.toCharArray();
+    }
+
+    public synchronized void closeMap() {
+        if ("waiting".equals(result)) result = "expired";
+        if (listener != null) {
+            listener.stop();
+            listener = null;
+        }
+    }
+
+    private static String encode(String text) throws IOException {
+        return URLEncoder.encode(text == null ? "" : text, "UTF-8");
+    }
+
+    private static String readUtf8(InputStream input, int limit) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] part = new byte[2048];
+        int count;
+        while ((count = input.read(part)) != -1) {
+            if (bytes.size() + count > limit) return null;
+            bytes.write(part, 0, count);
+        }
+        return bytes.toString("UTF-8");
+    }
+
+    private final class Listener implements HttpHandler {
+        private final String ticket;
+        private final String html;
+        private final String settings;
+        private final long started = System.nanoTime();
+        private HttpServer server;
+        private Timer expiry;
+
+        Listener(String ticket, String html, String settings) {
+            this.ticket = ticket;
+            this.html = html;
+            this.settings = settings;
+        }
+
+        void start() throws IOException {
+            expiry = new Timer("Notes map expiry", true);
+            server = HttpServer.create(new InetSocketAddress(IP, PORT), 8);
+            server.createContext("/", this);
+            server.start();
+            scheduleClose(LIFETIME_MS);
+        }
+
+        private synchronized void scheduleClose(long delay) {
+            if (expiry != null) expiry.schedule(new TimerTask() {
+                @Override public void run() { closeMap(); }
+            }, delay);
+        }
+
+        void stop() {
+            synchronized (this) {
+                if (expiry != null) expiry.cancel();
+                expiry = null;
+            }
+            if (server != null) server.stop(0);
+        }
+
+        @Override public void handle(HttpExchange exchange) throws IOException {
+            try {
+                String path = exchange.getRequestURI().getRawPath();
+                String method = exchange.getRequestMethod();
+                if (!exchange.getRemoteAddress().getAddress().isLoopbackAddress()
+                        || !HOST.equals(exchange.getRequestHeaders().getFirst("Host"))
+                        || exchange.getRequestURI().getRawQuery() != null) {
+                    respond(exchange, 403, "Forbidden");
+                } else if (!"waiting".equals(result)
+                        || System.nanoTime() - started >= LIFETIME_MS * 1000000L) {
+                    respond(exchange, 410, "This session ended. Open the map again from Notes.");
+                } else if (PAGE.equals(path) && "GET".equals(method)) {
+                    respond(exchange, 200, html);
+                } else if (!"/session".equals(path) && !"/result".equals(path)) {
+                    respond(exchange, 404, "Not found");
+                } else if (!"POST".equals(method)
+                        || !ORIGIN.equals(exchange.getRequestHeaders().getFirst("Origin"))
+                        || !ticket.equals(exchange.getRequestHeaders().getFirst("X-Notes-Map"))) {
+                    respond(exchange, 403, "Forbidden");
+                } else if ("/session".equals(path)) {
+                    respond(exchange, 200, settings);
+                } else {
+                    acceptSelection(exchange);
+                }
+            } finally {
+                exchange.close();
+            }
+        }
+
+        private void acceptSelection(HttpExchange exchange) throws IOException {
+            String value = readUtf8(exchange.getRequestBody(), MAX_BYTES);
+            if (value == null || !("cancelled".equals(value) || "connected".equals(value)
+                    || (value.startsWith("picked:{") && value.endsWith("}")))) {
+                respond(exchange, 400, "Invalid map selection");
+                return;
+            }
+            if (!"waiting".equals(result) || System.nanoTime() - started >= LIFETIME_MS * 1000000L) {
+                respond(exchange, 410, "Expired");
+                return;
+            }
+            // Finish the browser response before the Notes timer can stop the listener.
+            respond(exchange, 200, "OK");
+            result = value;
+            // A closed form might no longer run its timer. Do not keep the port open.
+            scheduleClose(2500L);
+        }
+
+        private void respond(HttpExchange exchange, int status, String body) throws IOException {
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type",
+                    (status == 200 && PAGE.equals(exchange.getRequestURI().getRawPath())
+                    ? "text/html" : "text/plain") + "; charset=UTF-8");
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'");
+            exchange.getResponseHeaders().set("Referrer-Policy", "strict-origin-when-cross-origin");
+            exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            exchange.sendResponseHeaders(status, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.getResponseBody().close();
+        }
+    }
+
+    // Complete browser page. Keep it in the Java class so Notes needs no external resources.
+    private static String pageHtml() {
+        return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Choose a location | Notes</title><link rel=\"icon\" href=\"data:,\"></head><body><style type=\"text/css\">\n"
+                + "        html, body { margin: 0; color: #172635; font: 15px/1.45 \"Segoe UI\", Arial, sans-serif; }\n"
+                + "        .map-frame { position: fixed; inset: 0; background: #e9eff4; }\n"
+                + "        .map-canvas { width: 100%; height: 100%; }\n"
+                + "        .map-panel { position: fixed; z-index: 1; top: 16px; left: 16px; right: 68px;\n"
+                + "            max-width: 380px; max-height: calc(100vh - 106px); padding: 18px; overflow: auto;\n"
+                + "            background: white; border-radius: 12px; box-shadow: 0 3px 18px rgba(27,48,67,.2); }\n"
+                + "        .map-panel [hidden] { display: none; }\n"
+                + "        .map-panel label { display: block; font-size: 17px; font-weight: 600; }\n"
+                + "        .map-panel input { box-sizing: border-box; width: 100%; margin-top: 9px;\n"
+                + "            border: 1px solid #8798a7; padding: 10px 12px; font: 16px \"Segoe UI\", Arial, sans-serif; border-radius: 6px; }\n"
+                + "        .map-panel button { border: 1px solid #c5d2dc; border-radius: 6px; padding: 8px 13px;\n"
+                + "            font: 600 14px \"Segoe UI\", Arial, sans-serif; background: white; color: #15466d; cursor: pointer; }\n"
+                + "        .map-panel button:hover { background: #edf5fd; }\n"
+                + "        .map-panel button:disabled { opacity: .48; cursor: default; }\n"
+                + "        .map-panel button.map-find, .map-panel button.map-apply:enabled { color: white; background: #075fae; border-color: #075fae; }\n"
+                + "        .map-panel button.map-find { margin-top: 8px; width: 100%; }\n"
+                + "        .map-panel button.map-find:enabled:hover, .map-panel button.map-apply:enabled:hover { background: #004985; }\n"
+                + "        .map-panel :focus-visible { outline: 3px solid #75b9ff; outline-offset: 2px; }\n"
+                + "        .map-status { margin: 14px 0 0; line-height: 1.5; overflow-wrap: anywhere; }\n"
+                + "        .map-status[data-error=\"yes\"] { color: #962e1e; }\n"
+                + "        .map-coordinates { margin: 10px 0 0; font-size: 13px; color: #50697e; }\n"
+                + "        .map-actions { margin-top: 14px; padding-top: 13px; border-top: 1px solid #dfe6ec; display: flex; gap: 8px; }\n"
+                + "        .map-actions .map-apply { flex: 1; }\n"
+                + "        .map-panel .map-test { margin-top: 12px; }\n"
+                + "        .map-panel[data-state=\"message\"] .map-controls, .map-panel[data-state=\"message\"] .map-actions { display: none; }\n"
+                + "        .map-panel[data-state=\"message\"] .map-status { margin-top: 0; }\n"
+                + "        .map-panel[data-state=\"message\"] { margin: auto; top: 18vh; right: 16px; }\n"
+                + "        .map-panel[data-state=\"message\"] .map-heading { display: block; margin-bottom: 6px; font-size: 19px; font-weight: 600; }\n"
+                + "        .map-heading { display: none; }\n"
+                + "        .map-coordinates { font-variant-numeric: tabular-nums; }\n"
+                + "        @media (max-width: 610px), (max-height: 540px) {\n"
+                + "            .map-panel { max-height: 41vh; top: 7px; left: 7px; right: 60px; padding: 12px; }\n"
+                + "        }\n"
+                + "    </style>\n"
+                + "    <div class=\"map-frame\">\n"
+                + "        <div class=\"map-canvas\" aria-label=\"Interactive map of Ukraine\"></div>\n"
+                + "    </div>\n"
+                + "    <div class=\"map-panel\" data-state=\"message\">\n"
+                + "        <div class=\"map-heading\">Choose a location</div>\n"
+                + "        <div class=\"map-controls\">\n"
+                + "            <label>Find a street or city in Ukraine\n"
+                + "                <input type=\"text\" class=\"map-query\" placeholder=\"Street, building number, city\"\n"
+                + "                    autocomplete=\"off\" maxlength=\"400\" disabled=\"disabled\" />\n"
+                + "            </label>\n"
+                + "            <button type=\"button\" class=\"map-find\" disabled=\"disabled\">Find on map</button>\n"
+                + "        </div>\n"
+                + "        <p class=\"map-status\" role=\"status\" aria-live=\"polite\">Connecting to Notes\u2026</p>\n"
+                + "        <p class=\"map-coordinates\"></p>\n"
+                + "        <button type=\"button\" class=\"map-test\" hidden=\"hidden\">Test Notes connection</button>\n"
+                + "        <div class=\"map-actions\">\n"
+                + "            <button type=\"button\" class=\"map-apply\" disabled=\"disabled\">Use this location</button>\n"
+                + "            <button type=\"button\" class=\"map-cancel\">Cancel</button>\n"
+                + "        </div>\n"
+                + "    </div>\n"
+                + "    <script>\n"
+                + "(function () {\n"
+                + "    async function start() {\n"
+                + "        const get = selector => document.querySelector(selector);\n"
+                + "        const panel = get(\".map-panel\");\n"
+                + "        const status = get(\".map-status\");\n"
+                + "        const query = get(\".map-query\");\n"
+                + "        const apply = get(\".map-apply\");\n"
+                + "        const find = get(\".map-find\");\n"
+                + "        const cancel = get(\".map-cancel\");\n"
+                + "        const test = get(\".map-test\");\n"
+                + "        const coordinatePreview = get(\".map-coordinates\");\n"
+                + "        const ticket = location.hash.slice(1);\n"
+                + "        let map, geocoder, pin, selected, loadTimer;\n"
+                + "        let revision = 0;\n"
+                + "        let submitting = false;\n"
+                + "        let unavailable = false;\n"
+                + "        let connected = false;\n"
+                + "        function message(value, error) {\n"
+                + "            status.textContent = value;\n"
+                + "            status.dataset.error = error ? \"yes\" : \"no\";\n"
+                + "        }\n"
+                + "        function notice(title, explanation, error) {\n"
+                + "            panel.dataset.state = \"message\";\n"
+                + "            get(\".map-heading\").textContent = title;\n"
+                + "            coordinatePreview.textContent = \"\";\n"
+                + "            test.hidden = true;\n"
+                + "            message(explanation, error);\n"
+                + "        }\n"
+                + "        function reset() {\n"
+                + "            selected = null;\n"
+                + "            coordinatePreview.textContent = \"\";\n"
+                + "            apply.disabled = true;\n"
+                + "            if (pin) pin.close();\n"
+                + "            return ++revision;\n"
+                + "        }\n"
+                + "        if (!/^[A-Za-z0-9_-]{43}$/.test(ticket) || location.hostname !== \"127.0.0.1\") {\n"
+                + "            notice(\"Open the map from Notes\", \"Use the Local map button on your Notes form to start a new session.\");\n"
+                + "            return;\n"
+                + "        }\n"
+                + "        history.replaceState(null, \"\", location.pathname);\n"
+                + "        async function post(path, value) {\n"
+                + "            const controller = new AbortController();\n"
+                + "            const timeout = setTimeout(() => controller.abort(), 8000);\n"
+                + "            try {\n"
+                + "                const response = await fetch(path, {\n"
+                + "                    method: \"POST\", credentials: \"omit\", mode: \"same-origin\", redirect: \"error\",\n"
+                + "                    headers: {\"X-Notes-Map\": ticket}, cache: \"no-store\",\n"
+                + "                    body: value, signal: controller.signal\n"
+                + "                });\n"
+                + "                if (!response.ok) throw new Error(\"MAP_SESSION\");\n"
+                + "                return await response.text();\n"
+                + "            } finally { clearTimeout(timeout); }\n"
+                + "        }\n"
+                + "        let settings;\n"
+                + "        try {\n"
+                + "            settings = new URLSearchParams(await post(\"/session\", \"\"));\n"
+                + "            connected = true;\n"
+                + "        } catch (error) {\n"
+                + "            notice(\"Session unavailable\", \"Open the map again from Notes (MAP_SESSION).\", true);\n"
+                + "            return;\n"
+                + "        }\n"
+                + "        const browserKey = settings.get(\"key\") || \"\";\n"
+                + "        const initialQuery = settings.get(\"q\") || \"\";\n"
+                + "        const initialPoint = settings.get(\"coords\") || \"\";\n"
+                + "        window.addEventListener(\"pagehide\", () => {\n"
+                + "            if (!connected || submitting) return;\n"
+                + "            fetch(\"/result\", {method: \"POST\", mode: \"same-origin\", credentials: \"omit\",\n"
+                + "                redirect: \"error\", keepalive: true, headers: {\"X-Notes-Map\": ticket},\n"
+                + "                body: \"cancelled\"}).catch(() => {});\n"
+                + "        });\n"
+                + "        async function send(value) {\n"
+                + "            if (!connected || submitting) return;\n"
+                + "            submitting = true;\n"
+                + "            clearTimeout(loadTimer);\n"
+                + "            reset();\n"
+                + "            query.disabled = find.disabled = cancel.disabled = test.disabled = true;\n"
+                + "            message(\"Sending to Notes\u2026\");\n"
+                + "            try {\n"
+                + "                const reply = await post(\"/result\", value);\n"
+                + "                if (reply !== \"OK\") throw new Error(\"MAP_REPLY\");\n"
+                + "                connected = false;\n"
+                + "                if (value === \"cancelled\") notice(\"Selection cancelled\", \"You can close this tab and return to Notes.\");\n"
+                + "                else if (value === \"connected\") notice(\"Test sent\", \"Return to Notes to check the confirmation. No address fields were changed.\");\n"
+                + "                else notice(\"Location sent\", \"Return to Notes, check the address and save your document.\");\n"
+                + "            } catch (error) {\n"
+                + "                notice(\"Unable to confirm delivery\", \"Check your Notes form. If it has not changed, reopen the map (MAP_SEND).\", true);\n"
+                + "            }\n"
+                + "        }\n"
+                + "        test.onclick = () => send(\"connected\");\n"
+                + "        cancel.onclick = () => send(\"cancelled\");\n"
+                + "        apply.onclick = () => {\n"
+                + "            if (selected) send(\"picked:\" + JSON.stringify(selected));\n"
+                + "        };\n"
+                + "        function mapError(value) {\n"
+                + "            if (submitting || unavailable) return;\n"
+                + "            clearTimeout(loadTimer);\n"
+                + "            unavailable = true;\n"
+                + "            reset();\n"
+                + "            query.disabled = find.disabled = true;\n"
+                + "            notice(\"Google Maps unavailable\", value, true);\n"
+                + "            test.hidden = false;\n"
+                + "        }\n"
+                + "        if (!browserKey.trim()) {\n"
+                + "            notice(\"Connected to Notes\", \"Test the return to Notes without Google. To load the map, set LOCAL_MAPS_BROWSER_KEY in GoogleMapPickerLocal (MAP_KEY).\");\n"
+                + "            test.hidden = false;\n"
+                + "            return;\n"
+                + "        }\n"
+                + "        message(\"Loading Google Maps\u2026\");\n"
+                + "        function lookup(request) {\n"
+                + "            return new Promise((resolve, reject) => {\n"
+                + "                const timeout = setTimeout(() => reject(\"TIMEOUT\"), 15000);\n"
+                + "                try {\n"
+                + "                    if (!geocoder) geocoder = new google.maps.Geocoder();\n"
+                + "                    geocoder.geocode(request, (results, code) => {\n"
+                + "                        clearTimeout(timeout);\n"
+                + "                        if (code === \"OK\" || code === \"ZERO_RESULTS\") resolve(results || []);\n"
+                + "                        else reject(code);\n"
+                + "                    });\n"
+                + "                } catch (error) {\n"
+                + "                    clearTimeout(timeout);\n"
+                + "                    reject(\"GEO_INIT\");\n"
+                + "                }\n"
+                + "            });\n"
+                + "        }\n"
+                + "        function lookupError(code) {\n"
+                + "            if (code === \"REQUEST_DENIED\") return \"Check the browser key and Geocoding API access (REQUEST_DENIED).\";\n"
+                + "            if (code === \"OVER_QUERY_LIMIT\" || code === \"OVER_DAILY_LIMIT\")\n"
+                + "                return \"Address lookup reached its limit. Check the project quota (\" + code + \").\";\n"
+                + "            if (code === \"TIMEOUT\") return \"The address search took too long. Please try again (TIMEOUT).\";\n"
+                + "            return \"Address lookup failed. Please try again (\" + (/^[A-Z_]{1,48}$/.test(code) ? code : \"GEO_ERROR\") + \").\";\n"
+                + "        }\n"
+                + "        function component(item, type, key = \"long_name\") {\n"
+                + "            const field = (item.address_components || []).find(part => part.types.includes(type));\n"
+                + "            return field ? field[key] || \"\" : \"\";\n"
+                + "        }\n"
+                + "        function inUkraine(item) {\n"
+                + "            return item.formatted_address && !(item.types || []).includes(\"country\") &&\n"
+                + "                component(item, \"country\", \"short_name\") === \"UA\";\n"
+                + "        }\n"
+                + "        async function locate() {\n"
+                + "            if (!map || submitting || unavailable) return;\n"
+                + "            const current = reset();\n"
+                + "            const address = query.value.trim();\n"
+                + "            if (!address) {\n"
+                + "                message(\"Enter a street or city first, for example Khreshchatyk, Kyiv.\");\n"
+                + "                query.focus();\n"
+                + "                return;\n"
+                + "            }\n"
+                + "            message(\"Finding the area\u2026\");\n"
+                + "            try {\n"
+                + "                const results = await lookup({address, componentRestrictions: {country: \"UA\"}, language: \"uk\"});\n"
+                + "                if (current !== revision) return;\n"
+                + "                const match = results.find(inUkraine);\n"
+                + "                if (!match) {\n"
+                + "                    message(\"No address found in Ukraine. Check the spelling or add the city.\");\n"
+                + "                    return;\n"
+                + "                }\n"
+                + "                if (match.geometry.viewport) map.fitBounds(match.geometry.viewport);\n"
+                + "                else { map.setCenter(match.geometry.location); map.setZoom(16); }\n"
+                + "                message(match.formatted_address + \" \u2014 Click a building to select it.\");\n"
+                + "            } catch (error) {\n"
+                + "                if (current === revision) message(lookupError(error), true);\n"
+                + "            }\n"
+                + "        }\n"
+                + "        async function pick(point) {\n"
+                + "            if (submitting || unavailable) return;\n"
+                + "            const current = reset();\n"
+                + "            pin.setPosition(point);\n"
+                + "            pin.open({map, shouldFocus: false});\n"
+                + "            message(\"Looking up this point\u2026\");\n"
+                + "            try {\n"
+                + "                const results = await lookup({location: point, language: \"uk\"});\n"
+                + "                if (current !== revision) return;\n"
+                + "                const first = results[0];\n"
+                + "                if (!first || (first.types || []).includes(\"country\")) {\n"
+                + "                    message(\"No street address found. Zoom in and click a nearby building.\");\n"
+                + "                    return;\n"
+                + "                }\n"
+                + "                if (!inUkraine(first)) {\n"
+                + "                    message(\"Select a location with a Ukrainian address.\");\n"
+                + "                    return;\n"
+                + "                }\n"
+                + "                selected = {\n"
+                + "                    fullAddress: first.formatted_address, street: component(first, \"route\"),\n"
+                + "                    buildingNumber: component(first, \"street_number\"), postalCode: component(first, \"postal_code\"),\n"
+                + "                    city: component(first, \"locality\") || component(first, \"postal_town\"),\n"
+                + "                    coordinates: point.lng().toFixed(7) + \", \" + point.lat().toFixed(7)\n"
+                + "                };\n"
+                + "                const missing = [\"street\", \"buildingNumber\", \"postalCode\", \"city\"].filter(key => !selected[key]);\n"
+                + "                let warning = selected.buildingNumber ? \"\" : \" \u2014 No building number returned.\";\n"
+                + "                if (missing.length) warning += \" Missing address parts will clear the corresponding fields.\";\n"
+                + "                message(selected.fullAddress + warning);\n"
+                + "                coordinatePreview.textContent = \"Longitude, latitude: \" + selected.coordinates;\n"
+                + "                apply.disabled = false;\n"
+                + "            } catch (error) {\n"
+                + "                if (current === revision) message(lookupError(error), true);\n"
+                + "            }\n"
+                + "        }\n"
+                + "        window.gm_authFailure = () =>\n"
+                + "            mapError(\"Google rejected the browser key. Check Maps JavaScript API, allowed websites and billing (MAP_AUTH).\");\n"
+                + "        window.initNotesMapPicker = function () {\n"
+                + "            if (submitting || unavailable) return;\n"
+                + "            clearTimeout(loadTimer);\n"
+                + "            try {\n"
+                + "                const values = initialPoint.split(\",\").map(value => value.trim());\n"
+                + "                const [lng, lat] = values.map(Number);\n"
+                + "                const positioned = values.length === 2 && values.every(Boolean) &&\n"
+                + "                    Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) <= 180 && Math.abs(lat) <= 90;\n"
+                + "                map = new google.maps.Map(get(\".map-canvas\"), {\n"
+                + "                    center: positioned ? {lat, lng} : {lat: 48.5, lng: 31.3},\n"
+                + "                    zoom: positioned ? 17 : 6, gestureHandling: \"greedy\",\n"
+                + "                    mapTypeControl: false, streetViewControl: false, fullscreenControl: false, clickableIcons: false\n"
+                + "                });\n"
+                + "                if (unavailable) return;\n"
+                + "                pin = new google.maps.InfoWindow({content: \"Selected point\", disableAutoPan: true});\n"
+                + "                map.addListener(\"click\", event => { if (event.latLng) pick(event.latLng); });\n"
+                + "                find.onclick = locate;\n"
+                + "                query.oninput = () => { reset(); message(\"Press Enter or click Find on map.\"); };\n"
+                + "                query.onkeydown = event => {\n"
+                + "                    if (event.key === \"Enter\") { event.preventDefault(); locate(); }\n"
+                + "                };\n"
+                + "                find.disabled = query.disabled = false;\n"
+                + "                query.value = initialQuery;\n"
+                + "                panel.dataset.state = \"map\";\n"
+                + "                message(\"Drag or zoom the map, then click a building.\");\n"
+                + "                if (!positioned && initialQuery) locate();\n"
+                + "            } catch (error) {\n"
+                + "                mapError(\"Could not start the interactive map. Reload it from Notes (MAP_INIT).\");\n"
+                + "            }\n"
+                + "        };\n"
+                + "        const script = document.createElement(\"script\");\n"
+                + "        script.async = true;\n"
+                + "        script.src = \"https://maps.googleapis.com/maps/api/js?\" + new URLSearchParams({\n"
+                + "            key: browserKey.trim(), callback: \"initNotesMapPicker\", loading: \"async\", language: \"en\", region: \"UA\"\n"
+                + "        });\n"
+                + "        script.onerror = () => mapError(\"Could not load Google Maps. Check your internet connection (MAP_SCRIPT).\");\n"
+                + "        loadTimer = setTimeout(() => mapError(\"Google Maps did not start. Retry from Notes (MAP_TIMEOUT).\"), 20000);\n"
+                + "        document.head.appendChild(script);\n"
+                + "    }\n"
+                + "    if (document.readyState === \"loading\") document.addEventListener(\"DOMContentLoaded\", start);\n"
+                + "    else start();\n"
+                + "}());\n"
+                + "    </script></body></html>";
+    }
+}
