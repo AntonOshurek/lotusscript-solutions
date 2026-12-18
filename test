@@ -1,1 +1,4 @@
-unzip -o frontend-architecture-src.zip
+Sub Click(Source As Button)
+    Dim ws As New NotesUIWorkspace
+    Call ws.URLOpen("notes:///Normalizacja_adresu_demo.nsf/MapPickerInteractive.xsp?OpenXPage")
+End Sub
